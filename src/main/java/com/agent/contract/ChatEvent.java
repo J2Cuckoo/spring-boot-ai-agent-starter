@@ -3,7 +3,7 @@ package com.agent.contract;
 import java.util.Map;
 
 /**
- * 统一流式事件模型：sealed interface + 8 个 record。
+ * 统一流式事件模型：sealed interface + 7 个 record。
  */
 public sealed interface ChatEvent {
 
@@ -23,9 +23,6 @@ public sealed interface ChatEvent {
     }
 
     record ErrorEvent(String code, String message, boolean retryable) implements ChatEvent {
-    }
-
-    record PartialEvent(String contentSoFar) implements ChatEvent {
     }
 
     record HeartbeatEvent(long timestamp) implements ChatEvent {

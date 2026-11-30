@@ -2,8 +2,6 @@ package com.agent.output;
 
 import com.agent.rag.RagOptions;
 
-import java.util.function.Consumer;
-
 /**
  * 请求级 RAG 设置：{@code agent.chat("...").rag().maxResults(5).minScore(0.6).write()}。
  * <p>设置方法返回自身可继续链式；{@code end()} 回到 Conversation，
@@ -56,12 +54,5 @@ public final class RagSettings {
 
     public StreamingConversation stream() {
         return conversation.stream();
-    }
-
-    /** 便捷：consumer 形式配置。 */
-    static RagSettings configure(Conversation c, Consumer<RagSettings> configurer) {
-        RagSettings settings = new RagSettings(c);
-        configurer.accept(settings);
-        return settings;
     }
 }

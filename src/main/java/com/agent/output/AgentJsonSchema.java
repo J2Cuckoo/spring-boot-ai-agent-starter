@@ -18,11 +18,15 @@ import java.util.List;
  */
 public final class AgentJsonSchema {
 
+    /** 反射扫描结果按类缓存：每次 write(Class)/JSON 纠偏都注入，避免重复扫描。 */
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, String> CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private AgentJsonSchema() {
     }
 
     /**
-     * 生成字段约束 system 指令；目标无声明字段（Map 等）返回 null（走通用 JSON 指令）。
+     * 生成字段约束 system 指令（按类缓存）；目标无声明字段（Map 等）返回 null（走通用 JSON 指令）。
      *
      * @throws IllegalStateException 声明了字段但没有任何 @AgentJsonFormatFiled
      * @throws IllegalArgumentException desc 为空
@@ -31,10 +35,16 @@ public final class AgentJsonSchema {
         if (type == null || isNonPojo(type)) {
             return null;
         }
+        String instruction = CACHE.computeIfAbsent(type, AgentJsonSchema::buildInstruction);
+        return instruction.isEmpty() ? null : instruction;
+    }
+
+    /** 空串表示「无声明字段」（Map 等已在前置过滤，此处为无字段 POJO 边界情形）。 */
+    private static String buildInstruction(Class<?> type) {
         List<Field> annotated = annotatedFields(type);
         List<Field> declared = declaredFields(type);
         if (declared.isEmpty()) {
-            return null;
+            return "";
         }
         if (annotated.isEmpty()) {
             throw new IllegalStateException("类 " + type.getName()

@@ -90,7 +90,19 @@ public final class NettyHttpClient implements AutoCloseable {
     public Mono<HttpResponse> execute(HttpRequestSpec spec) {
         return Mono.create(sink -> {
             URI uri = URI.create(spec.uri());
-            group.next().execute(() -> acquireBlocking(spec, uri, sink));
+            // 订阅取消时中止在飞请求：关连接归还池，不再等待响应白占连接与 token
+            java.util.concurrent.atomic.AtomicReference<BlockingBridge> bridgeRef =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicBoolean cancelled =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            sink.onCancel(() -> {
+                cancelled.set(true);
+                BlockingBridge bridge = bridgeRef.get();
+                if (bridge != null) {
+                    bridge.abort();
+                }
+            });
+            group.next().execute(() -> acquireBlocking(spec, uri, sink, bridgeRef, cancelled));
         });
     }
 
@@ -106,7 +118,9 @@ public final class NettyHttpClient implements AutoCloseable {
 
     // ------------------------------------------------------------------ 内部
 
-    private void acquireBlocking(HttpRequestSpec spec, URI uri, MonoSink<HttpResponse> sink) {
+    private void acquireBlocking(HttpRequestSpec spec, URI uri, MonoSink<HttpResponse> sink,
+                                 java.util.concurrent.atomic.AtomicReference<BlockingBridge> bridgeRef,
+                                 java.util.concurrent.atomic.AtomicBoolean cancelled) {
         FixedChannelPool pool;
         try {
             pool = poolFor(uri);
@@ -124,6 +138,12 @@ public final class NettyHttpClient implements AutoCloseable {
             BlockingBridge bridge = new BlockingBridge(sink, pool);
             try {
                 ch.pipeline().addLast(bridge);
+                bridgeRef.set(bridge);
+                if (cancelled.get()) {   // 取消发生在桥创建前：直接中止，不发请求
+                    bridge.abandon();
+                    closeAndRelease(pool, ch);
+                    return;
+                }
                 ch.writeAndFlush(buildRequest(spec, uri, false)).addListener(wf -> {
                     if (!wf.isSuccess()) {
                         bridge.fail(wf.cause());
@@ -256,7 +276,8 @@ public final class NettyHttpClient implements AutoCloseable {
         private final ChannelPool pool;
         private io.netty.handler.codec.http.HttpResponse headers;
         private CompositeByteBuf body;
-        private boolean done;
+        /** 取消（abort）来自 Reactor 线程、读写在 EventLoop，须保证可见性。 */
+        private volatile boolean done;
         private ChannelHandlerContext ctx;
         /** 首响应超时定时器：发出请求后 requestTimeoutMs 内未收到响应头即报 FIRST_TOKEN_TIMEOUT。 */
         private io.netty.util.concurrent.ScheduledFuture<?> firstResponseTimer;
@@ -364,6 +385,23 @@ public final class NettyHttpClient implements AutoCloseable {
         void abandon() {
             done = true;
             cancelFirstResponseTimer();
+        }
+
+        /** 订阅取消：关连接归还池并停掉首响应定时器（Reactor 线程调用）。 */
+        void abort() {
+            if (done || ctx == null) {
+                done = true;
+                cancelFirstResponseTimer();
+                return;
+            }
+            done = true;
+            cancelFirstResponseTimer();
+            if (body != null && body.refCnt() > 0) {
+                body.release();
+            }
+            Channel ch = ctx.channel();
+            ctx.pipeline().remove(this);
+            closeAndRelease(pool, ch);
         }
 
         @Override

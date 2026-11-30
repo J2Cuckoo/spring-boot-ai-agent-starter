@@ -26,9 +26,12 @@ class HotMemoryCacheTest {
     @Test
     void promotionAfterFrequentAccess() {
         HotMemoryCache cache = new HotMemoryCache(Duration.ofMinutes(30), 64 * 1024);
+        boolean promote = false;
         for (int i = 0; i < HotMemoryCache.PROMOTE_THRESHOLD; i++) {
-            cache.recordAccess("hot", "value");        // Redis 命中后记录访问
+            promote = cache.recordAccess("hot");        // Redis 命中后记录访问
         }
+        assertThat(promote).isTrue();                    // 达阈值返回 true：调用方以数据源当前值晋升
+        cache.put("hot", "value");
         assertThat(cache.size()).isEqualTo(1);
         assertThat(cache.get("hot")).isEqualTo("value");
     }

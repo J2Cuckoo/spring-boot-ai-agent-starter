@@ -8,7 +8,6 @@ import com.agent.pipeline.InterceptorContext;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -47,16 +46,9 @@ public final class SkillInjectInterceptor implements Interceptor {
         if (injected.isEmpty()) {
             return Mono.just(in);
         }
-        List<Message> messages = new ArrayList<>(in.messages());
-        if (!messages.isEmpty() && messages.get(0).role() == Message.Role.SYSTEM) {
-            Message sys = messages.get(0);
-            messages.set(0, Message.system(injected + sys.content()));
-        } else {
-            messages.add(0, Message.system(injected));
-        }
-        ChatRequest.Builder builder = in.toBuilder();
-        builder.messages(messages);
-        return Mono.just(builder.build());
+        return Mono.just(in.toBuilder()
+                .messages(Message.prependSystem(in.messages(), injected))
+                .build());
     }
 
     @Override

@@ -22,6 +22,9 @@ public final class WorkflowStateMachine {
     private volatile State state = State.PENDING;
 
     public synchronized void transition(State to) {
+        if (state == to) {
+            return;   // 并行分支并发触发同态迁移（如多个人工节点同时 WAITING）：幂等
+        }
         if (!ALLOWED.get(state).contains(to)) {
             throw new IllegalStateException("非法状态转移: " + state + " -> " + to);
         }

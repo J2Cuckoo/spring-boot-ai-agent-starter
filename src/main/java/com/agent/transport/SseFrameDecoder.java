@@ -19,6 +19,8 @@ public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
 
     private final FrameMode mode;
     private ByteBuf cumulation;
+    /** 自 readerIndex 起已扫描过且未命中边界的字节数：下轮只续扫尾部重叠区，避免大帧 O(n²) 重扫。 */
+    private int scanned;
 
     public SseFrameDecoder(FrameMode mode) {
         this.mode = mode;
@@ -66,10 +68,13 @@ public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
     private void fireCompleteFrames(ChannelHandlerContext ctx) {
         boolean emitted = false;
         while (cumulation != null && cumulation.isReadable()) {
+            // 帧边界最长 4 字节（\r\n\r\n）：从上次扫描终点回退 4 字节续扫，其余部分不重扫
+            int resume = emitted ? 0 : Math.max(0, scanned - 4);
             int[] end = mode == FrameMode.NDJSON
-                    ? ByteBufUtils.findNewlineFrame(cumulation)
-                    : ByteBufUtils.findSseFrameEnd(cumulation);
+                    ? ByteBufUtils.findNewlineFrame(cumulation, resume)
+                    : ByteBufUtils.findSseFrameEnd(cumulation, resume);
             if (end == null) {
+                scanned = cumulation.writerIndex() - cumulation.readerIndex();
                 break;
             }
             int len = end[0] - cumulation.readerIndex();
@@ -78,6 +83,7 @@ public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
                 emitted = true;
             }
             cumulation.skipBytes(end[1]);
+            scanned = 0;
         }
         if (cumulation == null) {
             return;
@@ -85,6 +91,7 @@ public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
         if (!cumulation.isReadable()) {
             cumulation.release();
             cumulation = null;
+            scanned = 0;
         } else if (emitted) {
             // 已发出的切片与累积缓冲共享内存，压缩会破坏切片内容：
             // 把残余复制到新缓冲后再释放旧缓冲
@@ -115,6 +122,7 @@ public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
     public void release() {
         ByteBufUtils.releaseQuietly(cumulation);
         cumulation = null;
+        scanned = 0;
     }
 
     @Override

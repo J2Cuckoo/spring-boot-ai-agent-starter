@@ -101,31 +101,40 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
     public void index(String id, String text) {
         MilvusServiceClient client = pool.borrow();
         try {
-        client.insert(InsertParam.newBuilder()
-                .withCollectionName(collection)
-                .withFields(List.of(
-                        new InsertParam.Field(ID_FIELD, List.of(id)),
-                        new InsertParam.Field(TEXT_FIELD, List.of(text)),
-                        new InsertParam.Field(VECTOR_FIELD, List.of(toFloats(embedding.embed(text))))))
-                .build());
-        if (unflushed.incrementAndGet() % 32 == 0) {
-            flush();
+            client.insert(InsertParam.newBuilder()
+                    .withCollectionName(collection)
+                    .withFields(List.of(
+                            new InsertParam.Field(ID_FIELD, List.of(id)),
+                            new InsertParam.Field(TEXT_FIELD, List.of(text)),
+                            new InsertParam.Field(VECTOR_FIELD, List.of(toFloats(embedding.embed(text))))))
+                    .build());
+            if (unflushed.incrementAndGet() % 32 == 0) {
+                // 复用当前已借出的客户端执行 flush：池大小为 1 时嵌套借出会自锁等待
+                flushWith(client);
+            }
+        } catch (Exception e) {
+            pool.discard(client);   // 故障客户端弃用补新，不放回池中滞留
+            throw e;
         }
-        } finally {
-            pool.release(client);
-        }
+        pool.release(client);
     }
 
     public void flush() {
         MilvusServiceClient client = pool.borrow();
         try {
-            client.flush(FlushParam.newBuilder()
-                    .withCollectionNames(List.of(collection))
-                    .withSyncFlush(false)
-                    .build());
-        } finally {
-            pool.release(client);
+            flushWith(client);
+        } catch (Exception e) {
+            pool.discard(client);
+            throw e;
         }
+        pool.release(client);
+    }
+
+    private void flushWith(MilvusServiceClient client) {
+        client.flush(FlushParam.newBuilder()
+                .withCollectionNames(List.of(collection))
+                .withSyncFlush(false)
+                .build());
     }
 
     @Override
@@ -142,9 +151,11 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
                     .withTopK(Math.max(1, topK))
                     .withParams("{\"nprobe\":16}")
                     .build());
-        } finally {
-            pool.release(client);
+        } catch (Exception e) {
+            pool.discard(client);
+            throw e;
         }
+        pool.release(client);
         return toHits(resp, topK);
     }
 
@@ -155,9 +166,10 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
         List<String> tokens = tokenize(query);
         List<RagHit> merged = new ArrayList<>();
         for (RagHit hit : candidates) {
+            String lower = hit.text() == null ? null : hit.text().toLowerCase();
             double boost = 0;
             for (String token : tokens) {
-                if (hit.text() != null && hit.text().toLowerCase().contains(token)) {
+                if (lower != null && lower.contains(token)) {
                     boost += 0.1;
                 }
             }
@@ -200,8 +212,11 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
         return floats;
     }
 
+    private static final java.util.regex.Pattern TOKEN_SPLIT =
+            java.util.regex.Pattern.compile("[\\s,，。.;；:：!?！？]+");
+
     private static List<String> tokenize(String query) {
-        String[] parts = query.toLowerCase().split("[\\s,，。.;；:：!?！？]+");
+        String[] parts = TOKEN_SPLIT.split(query.toLowerCase());
         List<String> tokens = new ArrayList<>();
         for (String p : parts) {
             if (p.length() >= 2) {

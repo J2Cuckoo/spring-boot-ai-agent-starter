@@ -19,12 +19,15 @@ class AgentNodeStepTest {
         ctx.flow("你好");
 
         AgentNodeStep step = new AgentNodeStep(agent, "n1", in -> "回应:" + in);
-        List<WorkflowEvent> events = step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(5));
+        // 生命周期事件（StepCompleted）由 SequentialStep.wrap 统一补发：按真实链路断言
+        List<WorkflowEvent> events = SequentialStep.wrap(step, ctx)
+                .collectList().block(java.time.Duration.ofSeconds(5));
 
         assertThat(ctx.get("output.n1")).isEqualTo("回应:你好");
         assertThat(ctx.flow()).isEqualTo("回应:你好");
         assertThat(ctx.messages()).containsExactly("[n1] 回应:你好");
-        assertThat(events).anyMatch(e -> e instanceof WorkflowEvent.StepCompleted);
+        assertThat(events).anyMatch(e -> e instanceof WorkflowEvent.StepCompleted sc
+                && "回应:你好".equals(sc.output()));
     }
 
     @Test

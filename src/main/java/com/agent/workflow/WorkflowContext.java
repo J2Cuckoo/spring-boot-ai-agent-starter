@@ -2,38 +2,65 @@ package com.agent.workflow;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 贯穿工作流全程的上下文：变量、消息、轮次计数、人工信号与取消标记。
+ * <p>并行分支经 {@link #child()} 获得子上下文：变量/消息/计数/信号/状态机与父共享，
+ * 链路流转内容（flow）各分支隔离，汇聚点由 {@code ParallelStep} 写回父上下文。</p>
  */
 public final class WorkflowContext {
-
-    /** 链路当前流转内容的上下文键：start 装载输入，每个节点把处理结果写回。 */
-    public static final String FLOW_CURRENT = "flow.current";
 
     /** 人工干预信号。 */
     public record HumanSignal(boolean approved, Object payload) {
     }
 
-    private final Map<String, Object> vars = new ConcurrentHashMap<>();
-    private final List<String> messages = new CopyOnWriteArrayList<>();
-    private final Map<String, AtomicInteger> counters = new ConcurrentHashMap<>();
-    private final AtomicReference<WorkflowStateMachine> stateMachine = new AtomicReference<>();
-    private final AtomicReference<CompletableFuture<HumanSignal>> pendingSignal = new AtomicReference<>();
-    private volatile boolean cancelled;
+    private final Map<String, Object> vars;
+    private final List<String> messages;
+    private final Map<String, AtomicInteger> counters;
+    /** 人工信号等待点队列：并行分支可同时挂起多个 human 节点，信号按等待顺序送达。 */
+    private final Queue<CompletableFuture<HumanSignal>> pendingSignals;
+    private final AtomicReference<WorkflowStateMachine> stateMachine;
+    private final AtomicBoolean cancelFlag;
+    /** 并行分支子上下文指向父（信号/取消/状态机共享）；null 表示根上下文。 */
+    private final WorkflowContext parent;
+    private volatile Object flowValue;
+
+    public WorkflowContext() {
+        this.parent = null;
+        this.vars = new ConcurrentHashMap<>();
+        this.messages = new CopyOnWriteArrayList<>();
+        this.counters = new ConcurrentHashMap<>();
+        this.pendingSignals = new ConcurrentLinkedQueue<>();
+        this.stateMachine = new AtomicReference<>();
+        this.cancelFlag = new AtomicBoolean();
+    }
+
+    private WorkflowContext(WorkflowContext parent) {
+        this.parent = parent;
+        this.vars = parent.vars;
+        this.messages = parent.messages;
+        this.counters = parent.counters;
+        this.pendingSignals = parent.pendingSignals;
+        this.stateMachine = parent.stateMachine;
+        this.cancelFlag = parent.cancelFlag;
+        this.flowValue = parent.flowValue;   // 分支从父链当前内容起步
+    }
+
+    /** 并行分支子上下文：共享变量/消息/计数/信号/状态机，flow 各分支隔离。 */
+    public WorkflowContext child() {
+        return new WorkflowContext(this);
+    }
 
     public Object get(String key) {
         return vars.get(key);
-    }
-
-    @SuppressWarnings("unchecked")
-    public <T> T get(String key, Class<T> type) {
-        return (T) vars.get(key);
     }
 
     public void put(String key, Object value) {
@@ -48,18 +75,14 @@ public final class WorkflowContext {
         return messages;
     }
 
-    /** 链路当前流转内容：start 装载输入，节点处理结果逐级下抛。 */
+    /** 链路当前流转内容：start 装载输入，节点处理结果逐级下抛（并行分支各自隔离）。 */
     public Object flow() {
-        return vars.get(FLOW_CURRENT);
+        return flowValue;
     }
 
     /** 写回链路流转内容（null 清除）。 */
     public void flow(Object content) {
-        if (content == null) {
-            vars.remove(FLOW_CURRENT);
-        } else {
-            vars.put(FLOW_CURRENT, content);
-        }
+        this.flowValue = content;
     }
 
     public void addMessage(String message) {
@@ -84,16 +107,16 @@ public final class WorkflowContext {
         return stateMachine.get();
     }
 
-    /** 等待人工信号（每次调用生成新的等待点）。 */
+    /** 等待人工信号（每次调用生成新的等待点；多个 human 并存时各自持有等待点）。 */
     public CompletableFuture<HumanSignal> awaitHumanSignal() {
         CompletableFuture<HumanSignal> future = new CompletableFuture<>();
-        pendingSignal.set(future);
+        pendingSignals.add(future);
         return future;
     }
 
-    /** 发送人工信号；无等待点返回 false。 */
+    /** 发送人工信号给最早的等待点；无等待点返回 false。 */
     public boolean sendHumanSignal(boolean approved, Object payload) {
-        CompletableFuture<HumanSignal> f = pendingSignal.getAndSet(null);
+        CompletableFuture<HumanSignal> f = pendingSignals.poll();
         if (f == null) {
             return false;
         }
@@ -101,14 +124,14 @@ public final class WorkflowContext {
     }
 
     public void cancel() {
-        this.cancelled = true;
-        CompletableFuture<HumanSignal> f = pendingSignal.getAndSet(null);
-        if (f != null) {
+        cancelFlag.set(true);
+        CompletableFuture<HumanSignal> f;
+        while ((f = pendingSignals.poll()) != null) {
             f.complete(new HumanSignal(false, "cancelled"));
         }
     }
 
     public boolean isCancelled() {
-        return cancelled;
+        return (parent != null ? parent : this).cancelFlag.get();
     }
 }

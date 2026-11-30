@@ -46,20 +46,20 @@ public abstract class AbstractModelExecutor {
     public Flux<ChatEvent> execute(Provider provider, ModelConfig model, ChatRequest request,
                                    InterceptorContext ctx, InterceptorChain pipeline) {
         boolean stream = Boolean.TRUE.equals(request.stream());
-        // guard 的 defer 重订阅会重跑整个链（含拦截器），重试因此覆盖全链路
-        return resilience.guard(model.ref(), Flux.defer(() ->
-                pipeline.before(request, ctx)
-                        .flatMapMany(prepared ->
-                                pipeline.after(withToolLoop(provider, model, prepared, stream, 0), ctx))));
+        // 拦截器只跑一次；容错（重试/熔断/超时）下沉到单次远端调用——
+        // 网络重试不重跑拦截器（RAG/记忆不重复检索写入），也不重复执行已执行的工具副作用
+        return pipeline.before(request, ctx)
+                .flatMapMany(prepared ->
+                        pipeline.after(withToolLoop(provider, model, prepared, stream, 0), ctx));
     }
 
     private Flux<ChatEvent> withToolLoop(Provider p, ModelConfig m, ChatRequest req, boolean stream, int depth) {
         if (depth >= MAX_TOOL_DEPTH || tools.isEmpty() || req.tools().isEmpty()) {
-            return callRemote(p, m, req, stream);
+            return guardedRemote(m, callRemote(p, m, req, stream));
         }
         return Flux.defer(() -> {
             List<ToolCall> pending = new CopyOnWriteArrayList<>();
-            Flux<ChatEvent> pass = callRemote(p, m, req, stream)
+            Flux<ChatEvent> pass = guardedRemote(m, callRemote(p, m, req, stream))
                     .doOnNext(e -> {
                         if (e instanceof ChatEvent.ToolCallCompleteEvent t) {
                             pending.add(new ToolCall(t.id(), t.name(), t.arguments()));
@@ -74,6 +74,11 @@ public abstract class AbstractModelExecutor {
                         .flatMapMany(next -> withToolLoop(p, m, next, stream, depth + 1));
             }));
         });
+    }
+
+    /** 单次远端调用的容错包裹：重试只重发当次网络请求（含已附工具结果的请求）。 */
+    private Flux<ChatEvent> guardedRemote(ModelConfig m, Flux<ChatEvent> source) {
+        return resilience.guard(m.ref(), source);
     }
 
     private ChatRequest appendToolResults(ChatRequest req, List<ToolCall> calls) {
@@ -100,11 +105,11 @@ public abstract class AbstractModelExecutor {
         return Flux.defer(() -> {
             ProtocolAdapter adapter = adapter();
             HttpRequestSpec spec = adapter.buildRequest(p, m, req, stream);
-            // 网络 IO 在 Netty EventLoop；JSON 解析/事件组装切换到 SDK 专属 IO 线程池，
-            // 大响应解析不占用 EventLoop，网络与业务完全解耦
+            // 网络 IO 在 Netty EventLoop；原始帧先切换到 SDK 专属 IO 线程池再进
+            // JSON 解析/事件组装——大响应解析不占用 EventLoop，网络与业务完全解耦
             Flux<ChatEvent> events = stream
-                    ? adapter.parse(http.executeStreaming(spec, adapter.frameMode()))
-                        .publishOn(com.agent.util.SdkSchedulers.io())
+                    ? adapter.parse(http.executeStreaming(spec, adapter.frameMode())
+                            .publishOn(com.agent.util.SdkSchedulers.io()))
                     : http.execute(spec)
                         .publishOn(com.agent.util.SdkSchedulers.io())
                         .flatMapMany(adapter::parseResponse);

@@ -2,10 +2,8 @@ package com.agent.transport;
 
 import io.netty.buffer.ByteBuf;
 
-import java.nio.charset.StandardCharsets;
-
 /**
- * ByteBuf 工具：帧边界扫描、UTF-8 读取、安全释放。
+ * ByteBuf 工具：帧边界扫描与安全释放。
  */
 public final class ByteBufUtils {
 
@@ -14,7 +12,12 @@ public final class ByteBufUtils {
      * 不完整返回 null。支持 {@code \n\n}、{@code \n\r\n}、{@code \r\n\r\n}。
      */
     public static int[] findSseFrameEnd(ByteBuf buf) {
-        int reader = buf.readerIndex();
+        return findSseFrameEnd(buf, 0);
+    }
+
+    /** 同 {@link #findSseFrameEnd(ByteBuf)}，从 readerIndex 偏移 {@code from} 处续扫（增量扫描用）。 */
+    public static int[] findSseFrameEnd(ByteBuf buf, int from) {
+        int reader = Math.max(buf.readerIndex(), buf.readerIndex() + from);
         int limit = buf.writerIndex();
         for (int i = reader; i < limit - 1; i++) {
             byte b = buf.getByte(i);
@@ -45,7 +48,12 @@ public final class ByteBufUtils {
      * 查找 NDJSON 行边界，返回 {@code [内容结束位置, 分隔符长度]}（\n 或 \r\n），不完整返回 null。
      */
     public static int[] findNewlineFrame(ByteBuf buf) {
-        int reader = buf.readerIndex();
+        return findNewlineFrame(buf, 0);
+    }
+
+    /** 同 {@link #findNewlineFrame(ByteBuf)}，从 readerIndex 偏移 {@code from} 处续扫（增量扫描用）。 */
+    public static int[] findNewlineFrame(ByteBuf buf, int from) {
+        int reader = Math.max(buf.readerIndex(), buf.readerIndex() + from);
         int limit = buf.writerIndex();
         for (int i = reader; i < limit; i++) {
             if (buf.getByte(i) == '\n') {
@@ -59,10 +67,6 @@ public final class ByteBufUtils {
             }
         }
         return null;
-    }
-
-    public static String toUtf8(ByteBuf buf) {
-        return buf.toString(StandardCharsets.UTF_8);
     }
 
     public static void releaseQuietly(ByteBuf buf) {

@@ -1,5 +1,6 @@
 package com.agent.contract;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -31,5 +32,17 @@ public record Message(Role role, String content, String toolCallId, List<ToolCal
 
     public static Message tool(String toolCallId, String content) {
         return new Message(Role.TOOL, content, toolCallId, null);
+    }
+
+    /** 把注入文本合并进消息列表：首条为 SYSTEM 时前置拼接（注入文本在前），否则新增 SYSTEM 消息。 */
+    public static List<Message> prependSystem(List<Message> messages, String injected) {
+        List<Message> out = new ArrayList<>(messages);
+        if (!out.isEmpty() && out.get(0).role() == Role.SYSTEM) {
+            Message sys = out.get(0);
+            out.set(0, Message.system(sys.content() == null ? injected : injected + sys.content()));
+        } else {
+            out.add(0, Message.system(injected));
+        }
+        return out;
     }
 }

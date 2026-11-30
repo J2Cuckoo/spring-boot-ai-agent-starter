@@ -419,6 +419,7 @@ spring:
 
 - 临时记忆 3 天、短期 7 天，存 Redis；长期正文存宿主根目录 `.memory` 目录，Redis 只存索引。
 - 查询顺序：内存热缓存、临时、短期、长期，命中即止。
+- 记忆键默认按模型共享（同模型全部会话共用一条记忆线）；请求级 `.memory().sessionId("会话ID")` 可按会话隔离。
 - 轮次达到 `consolidation.min-rounds` 时在后台把临时、短期记忆整理为长期。
 - 换存储实现 `MemoryStore` 注册为 Bean。
 
@@ -511,7 +512,8 @@ graph.execute().input("问题")
 **编排方法**：固定节点 `start()` / `end()`；链上编排动作与 `node` 同级——流程节点 `node(...)`，七类意图 `condition(...)` / `parallel(...)` / `loop(...)` / `human(...)` / `autopilot(...)` / `aiGate(...)` / `judgeAdversarial(...)`：
 
 - `.node()` / `.node(key)` / `.node(agent)` / `.node(key, agent)` — 直接以 key 与 agent 声明流程节点
-- `.node(GraphNode)` — 引用预定义流程节点（多处引用复用绑定）
+- `.node(subGraph)` / `.node(key, subGraph)` — 节点执行体为另一个 `AgentGraph`（凡能用 agent 的地方都能用 AgentGraph；子图全新上下文执行，输出继续下抛）
+- `.node(GraphNode)` — 引用预定义流程节点（`GraphNode.of(key, agent)` / `of(key, subGraph)`，多处引用复用绑定）
 - 七类意图直接写在链上；意图分支（then / otherwise / branch / body / approve / reject）传 `GraphNode` 实例或主链已声明节点的 key（字符串）
 
 门禁与裁判意图（括号内声明模型，支持字符串 / `ModelRef`）：
@@ -589,7 +591,7 @@ try {
 }
 ```
 
-Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.resilience(...)`、`.memoryStore(...)`、`.ragStore(...)`、`.gate(...)`、`.skillManager(...)`。Provider 有 `Provider.openai(key)`、`Provider.claude(key)`、`Provider.gemini(key)`、`Provider.ollama(baseUrl)` 四个快捷方法。
+Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.resilience(...)`、`.memoryStore(...)`、`.ragStore(...)`、`.skillManager(...)`。Provider 有 `Provider.openai(key)`、`Provider.claude(key)`、`Provider.gemini(key)`、`Provider.ollama(baseUrl)` 四个快捷方法。
 
 ## 6. 错误码
 

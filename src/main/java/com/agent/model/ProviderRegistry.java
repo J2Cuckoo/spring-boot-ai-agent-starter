@@ -32,8 +32,4 @@ public final class ProviderRegistry {
     public Collection<Provider> all() {
         return providers.values();
     }
-
-    public Map<String, Provider> asMap() {
-        return Map.copyOf(providers);
-    }
 }

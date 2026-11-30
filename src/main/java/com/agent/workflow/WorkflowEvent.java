@@ -22,7 +22,7 @@ public sealed interface WorkflowEvent {
     record Iteration(String step, int round, String summary) implements WorkflowEvent {
     }
 
-    /** 模型推理步骤的 ChatEvent 透传（StreamingWorkflowOrchestrator 消费）。 */
+    /** 模型推理步骤的 ChatEvent 透传（流式终结可逐事件订阅）。 */
     record ModelEvent(String step, ChatEvent event) implements WorkflowEvent {
     }
 }

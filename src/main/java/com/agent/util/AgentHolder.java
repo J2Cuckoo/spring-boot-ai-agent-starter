@@ -22,8 +22,4 @@ public final class AgentHolder {
         }
         return a;
     }
-
-    public boolean isAvailable() {
-        return agent != null;
-    }
 }

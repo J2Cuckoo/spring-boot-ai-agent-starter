@@ -1,22 +1,27 @@
 package com.agent.memory;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
 /**
  * 热记忆内存缓存：TTL 30 分钟、LRU、容量按字符串估算字节数（×2 近似 UTF-16）。
- * 超限时先写回（回调）再逐出，腾出空间放入新热记忆。访问计数达到阈值才晋升入缓存。
+ * 超限时先逐出再写入（写回回调在锁外执行，不阻塞其他读写）；
+ * 访问计数达到阈值才晋升入缓存（计数有界，超限整体重置——计数只是晋升启发式）。
  */
 public final class HotMemoryCache {
 
     /** 达到该访问次数的临时记忆晋升为热记忆。 */
     static final int PROMOTE_THRESHOLD = 5;
 
+    /** 访问计数条目上限：超过即整体重置（防止一次性 key 缓慢无界堆积）。 */
+    private static final int MAX_TRACKED_KEYS = 10_000;
+
     private static final class Entry {
         final String json;
         final long expireAt;
-        int hits;
 
         Entry(String json, long ttlMs) {
             this.json = json;
@@ -32,8 +37,9 @@ public final class HotMemoryCache {
     private final long maxBytes;
     private final LinkedHashMap<String, Entry> lru = new LinkedHashMap<>(16, 0.75f, true);
     /** 访问计数走无锁 CHM：高频路径（每次 Redis 未命中）不抢 LRU 结构锁。 */
-    private final java.util.concurrent.ConcurrentHashMap<String, Integer> accessCounts =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Integer> accessCounts = new ConcurrentHashMap<>();
+    /** 已用字节（key + value），put/evict 增量维护，取代全表扫描。 */
+    private long bytes;
     private BiConsumer<String, String> writeBack = (k, v) -> {
     };
 
@@ -46,36 +52,44 @@ public final class HotMemoryCache {
         this.writeBack = writeBack;
     }
 
-    /** 命中返回 JSON，过期则逐出并返回 null。 */
-    public synchronized String get(String key) {
-        Entry e = lru.get(key);
-        if (e == null) {
-            return null;
+    /** 命中返回 JSON，过期则逐出并返回 null（写回在锁外执行）。 */
+    public String get(String key) {
+        Entry expired = null;
+        String json;
+        synchronized (this) {
+            Entry e = lru.get(key);
+            if (e == null) {
+                return null;
+            }
+            if (System.currentTimeMillis() >= e.expireAt) {
+                removeEntry(key, e);
+                expired = e;
+                json = null;
+            } else {
+                json = e.json;
+            }
         }
-        if (System.currentTimeMillis() >= e.expireAt) {
-            evict(key, e);
-            return null;
+        if (expired != null) {
+            writeBack.accept(key, expired.json);   // Redis 写回在锁外
         }
-        e.hits++;
-        return e.json;
+        return json;
     }
 
-    /** 记录一次访问，达到阈值晋升入缓存（计数无锁，晋升本身需 LRU 结构锁）。 */
-    public void recordAccess(String key, String loadedJson) {
+    /** 记录一次访问；达到晋升阈值返回 true（调用方以数据源当前值执行 put），未达返回 false。 */
+    public boolean recordAccess(String key) {
+        if (accessCounts.size() >= MAX_TRACKED_KEYS) {
+            accessCounts.clear();   // 有界：重置后重新计数，不影响已缓存条目
+        }
         int n = accessCounts.merge(key, 1, Integer::sum);
         if (n < PROMOTE_THRESHOLD) {
-            return;
+            return false;
         }
-        if (accessCounts.remove(key) != null && !cached(key)) {
-            put(key, loadedJson);
-        }
+        accessCounts.remove(key);
+        return !cached(key);
     }
 
-    private synchronized boolean cached(String key) {
-        return lru.containsKey(key);
-    }
-
-    public synchronized void put(String key, String json) {
+    /** 放入缓存；超限先逐出最久未使用（写回在锁外执行）。 */
+    public void put(String key, String json) {
         if (json == null) {
             return;
         }
@@ -83,43 +97,51 @@ public final class HotMemoryCache {
         if (size > maxBytes) {
             return;
         }
-        // 先逐出最久未使用直到放得下
-        while (currentBytes() + size > maxBytes) {
-            Map.Entry<String, Entry> eldest = lru.entrySet().iterator().next();
-            evict(eldest.getKey(), eldest.getValue());
-            if (lru.isEmpty()) {
-                break;
+        List<Map.Entry<String, Entry>> victims = new java.util.ArrayList<>(2);
+        synchronized (this) {
+            Entry old = lru.remove(key);
+            if (old != null) {
+                bytes -= key.length() * 2L + old.bytes();
+                victims.add(Map.entry(key, old));
+            }
+            while (bytes + size > maxBytes && !lru.isEmpty()) {
+                Map.Entry<String, Entry> eldest = lru.entrySet().iterator().next();
+                removeEntry(eldest.getKey(), eldest.getValue());
+                victims.add(eldest);
+            }
+            lru.put(key, new Entry(json, ttlMs));
+            bytes += size;
+        }
+        for (Map.Entry<String, Entry> v : victims) {
+            writeBack.accept(v.getKey(), v.getValue().json);   // Redis 写回在锁外
+        }
+    }
+
+    /** 逐出指定 key（写回在锁外执行）。 */
+    public void evict(String key) {
+        Entry e;
+        synchronized (this) {
+            e = lru.remove(key);
+            if (e != null) {
+                bytes -= key.length() * 2L + e.bytes();
             }
         }
-        lru.put(key, new Entry(json, ttlMs));
-    }
-
-    public synchronized void evict(String key) {
-        Entry e = lru.remove(key);
         if (e != null) {
-            evict(key, e);
+            writeBack.accept(key, e.json);
         }
     }
 
-    private void evict(String key, Entry e) {
+    private synchronized boolean cached(String key) {
+        return lru.containsKey(key);
+    }
+
+    /** 锁内移除并扣减字节（不触发写回）。 */
+    private void removeEntry(String key, Entry e) {
         lru.remove(key);
-        // 超限/过期写回 Redis（Redis 本就是数据源，此处刷新 TTL 语义，保证不丢）
-        writeBack.accept(key, e.json);
-    }
-
-    private long currentBytes() {
-        long total = 0;
-        for (Map.Entry<String, Entry> e : lru.entrySet()) {
-            total += e.getKey().length() * 2L + e.getValue().bytes();
-        }
-        return total;
+        bytes -= key.length() * 2L + e.bytes();
     }
 
     public synchronized int size() {
         return lru.size();
-    }
-
-    public synchronized long estimatedBytes() {
-        return currentBytes();
     }
 }

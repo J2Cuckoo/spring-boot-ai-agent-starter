@@ -7,16 +7,18 @@ import reactor.core.publisher.Flux;
  */
 public final class WorkflowOrchestrator {
 
-    /** 执行单个入口步骤（AgentGraph 内部使用）。 */
+    /** 执行单个入口步骤（AgentGraph 内部使用）。每次订阅装配全新状态机，重订阅幂等。 */
     public Flux<WorkflowEvent> run(WorkflowStep step, WorkflowContext ctx) {
-        WorkflowStateMachine sm = new WorkflowStateMachine();
-        ctx.attach(sm);
-        return step.execute(ctx)
-                .doOnSubscribe(s -> sm.transition(WorkflowStateMachine.State.RUNNING))
-                .doOnComplete(() -> safeTransition(sm, WorkflowStateMachine.State.SUCCEEDED))
-                .doOnError(e -> safeTransition(sm, WorkflowStateMachine.State.FAILED))
-                .onErrorMap(e -> e instanceof RuntimeException r ? r
-                        : new IllegalStateException("工作流失败: " + e.getMessage(), e));
+        return Flux.defer(() -> {
+            WorkflowStateMachine sm = new WorkflowStateMachine();
+            ctx.attach(sm);
+            return step.execute(ctx)
+                    .doOnSubscribe(s -> sm.transition(WorkflowStateMachine.State.RUNNING))
+                    .doOnComplete(() -> safeTransition(sm, WorkflowStateMachine.State.SUCCEEDED))
+                    .doOnError(e -> safeTransition(sm, WorkflowStateMachine.State.FAILED))
+                    .onErrorMap(e -> e instanceof RuntimeException r ? r
+                            : new IllegalStateException("工作流失败: " + e.getMessage(), e));
+        });
     }
 
     /** 阻塞执行至完成，返回最后输出。 */

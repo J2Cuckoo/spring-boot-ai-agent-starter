@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -67,14 +66,9 @@ public class RagInterceptor implements Interceptor {
                         return in;
                     }
                     String injected = "# 知识库召回\n" + formatHits(hits) + "\n\n";
-                    List<Message> messages = new ArrayList<>(in.messages());
-                    if (!messages.isEmpty() && messages.get(0).role() == Message.Role.SYSTEM) {
-                        Message sys = messages.get(0);
-                        messages.set(0, Message.system(sys.content() == null ? injected : injected + sys.content()));
-                    } else {
-                        messages.add(0, Message.system(injected));
-                    }
-                    return in.toBuilder().messages(messages).build();
+                    return in.toBuilder()
+                            .messages(Message.prependSystem(in.messages(), injected))
+                            .build();
                 })
                 .subscribeOn(com.agent.util.SdkSchedulers.io())
                 .onErrorResume(e -> {

@@ -1,7 +1,5 @@
 package com.agent;
 
-import com.agent.memory.MemoryConfig;
-import com.agent.model.ModelRegistry;
 import com.agent.memory.MemoryConsolidator;
 import com.agent.memory.MemoryStore;
 import com.agent.model.ModelRegistry;
@@ -25,12 +23,9 @@ public final class AgentConfig {
     private final NettyHttpConfig transport;
     private final ResilienceConfig resilience;
     private final MemoryStore memoryStore;
-    private final MemoryConfig memoryConfig;
     private final MemoryConsolidator memoryConsolidator;
     private final RagStore ragStore;
     private final int ragTopK;
-    private final boolean gateEnabled;
-    private final String gateModel;
     private final SkillManager skillManager;
 
     AgentConfig(Builder b) {
@@ -40,12 +35,9 @@ public final class AgentConfig {
         this.transport = b.transport;
         this.resilience = b.resilience;
         this.memoryStore = b.memoryStore;
-        this.memoryConfig = b.memoryConfig;
         this.memoryConsolidator = b.memoryConsolidator;
         this.ragStore = b.ragStore;
         this.ragTopK = b.ragTopK;
-        this.gateEnabled = b.gateEnabled;
-        this.gateModel = b.gateModel;
         this.skillManager = b.skillManager;
     }
 
@@ -73,10 +65,6 @@ public final class AgentConfig {
         return memoryStore;
     }
 
-    public MemoryConfig memoryConfig() {
-        return memoryConfig;
-    }
-
     public MemoryConsolidator memoryConsolidator() {
         return memoryConsolidator;
     }
@@ -87,14 +75,6 @@ public final class AgentConfig {
 
     public int ragTopK() {
         return ragTopK;
-    }
-
-    public boolean gateEnabled() {
-        return gateEnabled;
-    }
-
-    public String gateModel() {
-        return gateModel;
     }
 
     public SkillManager skillManager() {
@@ -113,12 +93,9 @@ public final class AgentConfig {
         private NettyHttpConfig transport = NettyHttpConfig.defaults();
         private ResilienceConfig resilience = ResilienceConfig.defaults();
         private MemoryStore memoryStore;
-        private MemoryConfig memoryConfig = MemoryConfig.defaults();
         private MemoryConsolidator memoryConsolidator;
         private RagStore ragStore;
         private int ragTopK = 4;
-        private boolean gateEnabled;
-        private String gateModel;
         private SkillManager skillManager;
 
         public Builder registerProvider(com.agent.model.Provider provider) {
@@ -164,11 +141,6 @@ public final class AgentConfig {
             return this;
         }
 
-        public Builder memoryConfig(MemoryConfig config) {
-            this.memoryConfig = config;
-            return this;
-        }
-
         public Builder memoryConsolidator(MemoryConsolidator consolidator) {
             this.memoryConsolidator = consolidator;
             return this;
@@ -181,12 +153,6 @@ public final class AgentConfig {
 
         public Builder ragTopK(int topK) {
             this.ragTopK = topK;
-            return this;
-        }
-
-        public Builder gate(boolean enabled, String model) {
-            this.gateEnabled = enabled;
-            this.gateModel = model;
             return this;
         }
 

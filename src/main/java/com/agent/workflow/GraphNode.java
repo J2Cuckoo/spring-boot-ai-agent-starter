@@ -30,28 +30,30 @@ public final class GraphNode {
     private final Kind kind;
     private final String key;                            // null = 自动分配（INTENT 存自动前缀）
     private final Agent agent;                           // AGENT：null = 图默认
+    private final AgentGraph subgraph;                   // AGENT：非 null = 由子图执行（与 agent 互斥）
     private final WorkflowStep step;                     // STEP（内部测试/扩展用）
     private final com.agent.workflow.intent.IntentSpec intent;   // INTENT
 
-    private GraphNode(Kind kind, String key, Agent agent, WorkflowStep step,
+    private GraphNode(Kind kind, String key, Agent agent, AgentGraph subgraph, WorkflowStep step,
                       com.agent.workflow.intent.IntentSpec intent) {
         this.kind = kind;
         this.key = key;
         this.agent = agent;
+        this.subgraph = subgraph;
         this.step = step;
         this.intent = intent;
     }
 
-    // ------------------------------------------------------------ 流程节点（key + agent）
+    // ------------------------------------------------------------ 流程节点（key + agent/子图）
 
     /** 流程节点：默认 key（自动分配）、图默认 agent。 */
     public static GraphNode of() {
-        return of(null, null);
+        return of(null, (Agent) null);
     }
 
     /** 流程节点：自定义 key、图默认 agent。 */
     public static GraphNode of(String key) {
-        return of(key, null);
+        return of(key, (Agent) null);
     }
 
     /** 流程节点：默认 key、指定执行 agent。 */
@@ -61,14 +63,27 @@ public final class GraphNode {
 
     /** 流程节点：自定义 key + 指定执行 agent。 */
     public static GraphNode of(String key, Agent agent) {
-        return new GraphNode(Kind.AGENT, key, agent, null, null);
+        return new GraphNode(Kind.AGENT, key, agent, null, null, null);
+    }
+
+    /** 流程节点：默认 key、指定执行子图——凡能用 agent 的节点位，同样能用 {@link AgentGraph}。 */
+    public static GraphNode of(AgentGraph subgraph) {
+        return of(null, subgraph);
+    }
+
+    /** 流程节点：自定义 key + 指定执行子图（全新上下文执行，输出继续下抛）。 */
+    public static GraphNode of(String key, AgentGraph subgraph) {
+        if (subgraph == null) {
+            throw new IllegalArgumentException("子图节点不能为空");
+        }
+        return new GraphNode(Kind.AGENT, key, null, subgraph, null, null);
     }
 
     // ------------------------------------------------------------ 意图节点（由 AgentGraph 链上方法构建）
 
     /** 意图节点构建（AgentGraph 的 condition/parallel 等链上方法经此接入，包内可见）。 */
     static GraphNode intent(com.agent.workflow.intent.IntentSpec spec, String autoPrefix) {
-        return new GraphNode(Kind.INTENT, autoPrefix, null, null, spec);
+        return new GraphNode(Kind.INTENT, autoPrefix, null, null, null, spec);
     }
 
     /** 自定义步骤节点（包内/测试扩展用，公开 API 只暴露 key + agent 形态）。 */
@@ -76,7 +91,7 @@ public final class GraphNode {
         if (step == null) {
             throw new IllegalArgumentException("节点 " + (key == null ? "(自动key)" : key) + " 缺少执行步骤");
         }
-        return new GraphNode(Kind.STEP, key, null, step, null);
+        return new GraphNode(Kind.STEP, key, null, null, step, null);
     }
 
     String customKey() {
@@ -90,17 +105,19 @@ public final class GraphNode {
 
     /**
      * 挂载到图：解析唯一 key 并绑定执行步骤。
-     * 流程节点绑定为「当前内容 → 节点 agent → 返回值下抛」；意图节点构建其编排步骤。
+     * 流程节点绑定为「当前内容 → 节点 agent/子图 → 返回值下抛」；意图节点构建其编排步骤。
      */
-    GraphNode bind(String resolvedKey, Agent defaultAgent,
+    GraphNode bind(String resolvedKey, AgentGraph owner,
                    com.agent.workflow.intent.NodeBinder binder) {
         WorkflowStep bound = switch (kind) {
-            case AGENT -> new com.agent.workflow.steps.AgentNodeStep(
-                    agent != null ? agent : defaultAgent, resolvedKey);
+            case AGENT -> subgraph != null
+                    ? new com.agent.workflow.steps.SubWorkflowStep(subgraph, resolvedKey)
+                    : new com.agent.workflow.steps.AgentNodeStep(
+                            agent != null ? agent : owner.agentRef(), resolvedKey);
             case STEP -> step;
-            case INTENT -> intent.buildStep(resolvedKey, defaultAgent, binder);
+            case INTENT -> intent.buildStep(resolvedKey, owner.agentRef(), binder);
         };
-        return new GraphNode(kind, resolvedKey, null, bound, null);
+        return new GraphNode(kind, resolvedKey, null, null, bound, null);
     }
 
     WorkflowStep boundStep() {

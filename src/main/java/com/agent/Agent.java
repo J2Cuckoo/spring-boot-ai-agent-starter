@@ -21,8 +21,6 @@ import com.agent.pipeline.impl.MemoryInterceptor;
 import com.agent.pipeline.impl.RagInterceptor;
 import com.agent.pipeline.impl.SkillInjectInterceptor;
 import com.agent.skill.SkillManager;
-import com.agent.pool.ChatEventPool;
-import com.agent.pool.PooledTokenEvent;
 import com.agent.rag.RagStore;
 import com.agent.resilience.ResilienceManager;
 import com.agent.tool.ToolExecutor;
@@ -55,9 +53,8 @@ public final class Agent implements AutoCloseable {
     /** 执行器按 ProviderType 实例级缓存：避免每请求分配（生命周期随 Agent，不跨 Agent 共享）。 */
     private final java.util.concurrent.ConcurrentHashMap<com.agent.model.ProviderType, AbstractModelExecutor> executors =
             new java.util.concurrent.ConcurrentHashMap<>();
-    /** 聚合路径的 TokenEvent 池走 ThreadLocal：线程内复用、无跨线程锁竞争。 */
-    private static final ThreadLocal<ChatEventPool> TOKEN_POOL =
-            ThreadLocal.withInitial(() -> new ChatEventPool(64));
+    /** 工具注册锁：toolSpecs 与延迟源的读写收敛到同一把锁（对话线程与注册线程并发安全）。 */
+    private final Object toolLock = new Object();
 
     Agent(AgentConfig config) {
         this.config = config;
@@ -111,7 +108,9 @@ public final class Agent implements AutoCloseable {
 
     /** 注册工具处理函数（无定义说明，不参与默认自动加载）。 */
     public void registerTool(String name, Function<ToolCall, String> handler) {
-        toolExecutor.register(name, handler);
+        synchronized (toolLock) {
+            toolExecutor.register(name, handler);
+        }
     }
 
     /**
@@ -120,27 +119,31 @@ public final class Agent implements AutoCloseable {
      * 注册），定义与执行逻辑同时登记，供对话默认自动加载。
      */
     public void registerTool(Tool tool) {
-        if (toolSpecs.containsKey(tool.name())) {
-            log.warn("工具重复注册，后者覆盖: {}", tool.name());
+        synchronized (toolLock) {
+            if (toolSpecs.containsKey(tool.name())) {
+                log.warn("工具重复注册，后者覆盖: {}", tool.name());
+            }
+            toolExecutor.register(tool.name(), call -> tool.execute(call.arguments()));
+            toolSpecs.put(tool.name(), tool.spec());
         }
-        toolExecutor.register(tool.name(), call -> tool.execute(call.arguments()));
-        toolSpecs.put(tool.name(), tool.spec());
     }
 
     /** 注册延迟工具源：Bean 初始化顺序不确定时（Spring 自动装配）由首次对话统一解析。 */
     public void registerToolSource(java.util.function.Supplier<List<Tool>> source) {
-        toolSources.add(source);
+        synchronized (toolLock) {
+            toolSources.add(source);
+        }
     }
 
     /** 全部已注册工具定义（含延迟源解析结果），供对话默认自动加载。 */
     public List<com.agent.contract.ToolSpec> toolSpecs() {
-        synchronized (toolSources) {
+        synchronized (toolLock) {
             if (!toolSources.isEmpty()) {
                 toolSources.forEach(s -> s.get().forEach(this::registerTool));
                 toolSources.clear();
             }
+            return List.copyOf(toolSpecs.values());
         }
-        return List.copyOf(toolSpecs.values());
     }
 
     public ToolExecutor tools() {
@@ -198,10 +201,6 @@ public final class Agent implements AutoCloseable {
         return aggregate(events);
     }
 
-    private Flux<ChatEvent> doExecute(Provider provider, ModelConfig model, ChatRequest request) {
-        return doExecute(provider, model, request, null);
-    }
-
     private Flux<ChatEvent> doExecute(Provider provider, ModelConfig model, ChatRequest request,
                                       Conversation conversation) {
         InterceptorContext ctx = new InterceptorContext(model.ref(), model, this);
@@ -235,14 +234,10 @@ public final class Agent implements AutoCloseable {
         Usage usage = Usage.zero();
         String finishReason = "stop";
         boolean sawDone = false;
-        // TokenEvent 高频短命：聚合路径经 ThreadLocal 对象池复用载体，无跨线程竞争
-        ChatEventPool pool = TOKEN_POOL.get();
         if (events != null) {
             for (ChatEvent e : events) {
                 if (e instanceof ChatEvent.TokenEvent t) {
-                    PooledTokenEvent pooled = pool.borrow(t.delta() == null ? "" : t.delta(), t.timestamp());
-                    content.append(pooled.delta());
-                    pool.recycle(pooled);
+                    content.append(t.delta() == null ? "" : t.delta());
                 } else if (e instanceof ChatEvent.ToolCallCompleteEvent tc) {
                     toolCalls.add(new ToolCall(tc.id(), tc.name(), tc.arguments()));
                 } else if (e instanceof ChatEvent.UsageEvent u) {
@@ -309,11 +304,6 @@ public final class Agent implements AutoCloseable {
             return this;
         }
 
-        public Builder memoryConfig(com.agent.memory.MemoryConfig config) {
-            cb.memoryConfig(config);
-            return this;
-        }
-
         public Builder memoryConsolidator(MemoryConsolidator consolidator) {
             cb.memoryConsolidator(consolidator);
             return this;
@@ -326,11 +316,6 @@ public final class Agent implements AutoCloseable {
 
         public Builder ragTopK(int topK) {
             cb.ragTopK(topK);
-            return this;
-        }
-
-        public Builder gate(boolean enabled, String model) {
-            cb.gate(enabled, model);
             return this;
         }
 

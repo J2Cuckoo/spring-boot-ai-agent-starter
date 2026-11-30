@@ -24,7 +24,7 @@ public final class CircuitBreaker {
         this.waitDurationMs = Math.max(1, waitDurationMs);
     }
 
-    /** 是否放行本次调用。 */
+    /** 是否放行本次调用（HALF_OPEN 限两个探测请求，其余拒绝）。 */
     public synchronized boolean tryAcquire() {
         switch (state) {
             case CLOSED:
@@ -32,13 +32,17 @@ public final class CircuitBreaker {
             case OPEN:
                 if (System.currentTimeMillis() - openedAt >= waitDurationMs) {
                     state = State.HALF_OPEN;
-                    halfOpenProbes = 0;
+                    halfOpenProbes = 1;
                     return true;
                 }
                 return false;
             case HALF_OPEN:
             default:
-                return halfOpenProbes < 2;
+                if (halfOpenProbes >= 2) {
+                    return false;
+                }
+                halfOpenProbes++;
+                return true;
         }
     }
 
@@ -46,6 +50,7 @@ public final class CircuitBreaker {
         if (state == State.HALF_OPEN) {
             state = State.CLOSED;
             window.clear();
+            halfOpenProbes = 0;
         }
         window.addLast(true);
         trim();
@@ -67,6 +72,7 @@ public final class CircuitBreaker {
         state = State.OPEN;
         openedAt = System.currentTimeMillis();
         window.clear();
+        halfOpenProbes = 0;
     }
 
     private void trim() {

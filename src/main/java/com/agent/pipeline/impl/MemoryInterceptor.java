@@ -14,7 +14,6 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -50,7 +49,7 @@ public class MemoryInterceptor implements Interceptor {
     }
 
     private ChatRequest injectMemory(ChatRequest in, InterceptorContext ctx) {
-        // 请求级选项：conversation.memory().enabled(false)/tier(...)/namespace(...)
+        // 请求级选项：conversation.memory().enabled(false)/tier(...)/namespace(...)/sessionId(...)
         com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
         if (options == null) {
             options = com.agent.memory.MemoryOptions.DEFAULT;
@@ -60,7 +59,7 @@ public class MemoryInterceptor implements Interceptor {
         }
         String ns = options.namespace() != null && !options.namespace().isBlank()
                 ? options.namespace() : ctx.namespace();
-        String conv = ctx.conversationId();
+        String conv = memoryScope(options, ns);
         StringBuilder memory = new StringBuilder();
         // 查询顺序：热内存 → 临时 → 短期 → 长期，命中即止；tier 选项限定单层
         MemoryTier[] tiers = options.tier() != null
@@ -77,13 +76,7 @@ public class MemoryInterceptor implements Interceptor {
             return in;
         }
         String injected = "# 记忆上下文\n" + memory + "\n\n";
-        List<Message> messages = new ArrayList<>(in.messages());
-        if (!messages.isEmpty() && messages.get(0).role() == Message.Role.SYSTEM) {
-            Message sys = messages.get(0);
-            messages.set(0, Message.system(sys.content() == null ? injected : injected + sys.content()));
-        } else {
-            messages.add(0, Message.system(injected));
-        }
+        List<Message> messages = Message.prependSystem(in.messages(), injected);
         return in.toBuilder().messages(messages).build();
     }
 
@@ -97,32 +90,44 @@ public class MemoryInterceptor implements Interceptor {
                     }
                 })
                 .doFinally(signal -> {
-                    if (signal != reactor.core.publisher.SignalType.ON_COMPLETE) {
-                        return;
-                    }
-                    try {
-                        com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
-                        if (options == null) {
-                            options = com.agent.memory.MemoryOptions.DEFAULT;
-                        }
-                        if (Boolean.FALSE.equals(options.enabled())) {
-                            return;   // 单次调用关闭记忆：不写入
-                        }
-                        String ns = options.namespace() != null && !options.namespace().isBlank()
-                                ? options.namespace() : ctx.namespace();
-                        String conv = ctx.conversationId();
-                        String userPrompt = lastUserPrompt(ctx);
-                        saveMemory(ns, conv, "Q: " + userPrompt + "\nA: " + content);
-                        if (store instanceof DefaultMemoryStore dms) {
-                            dms.bumpRound(ns);
-                            if (consolidator != null) {
-                                consolidator.maybeConsolidate(ns);
-                            }
-                        }
-                    } catch (Exception e) {
-                        log.debug("记忆写入失败: {}", e.getMessage());
+                    if (signal == reactor.core.publisher.SignalType.ON_COMPLETE) {
+                        persist(ctx, content.toString());   // 异步写回，不阻塞完成信号
                     }
                 });
+    }
+
+    /** 响应后写入记忆：切到 IO 池异步执行，Redis/文件往返不占完成信号线程。 */
+    private void persist(InterceptorContext ctx, String content) {
+        Mono.fromRunnable(() -> {
+            try {
+                com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
+                if (options == null) {
+                    options = com.agent.memory.MemoryOptions.DEFAULT;
+                }
+                if (Boolean.FALSE.equals(options.enabled())) {
+                    return;   // 单次调用关闭记忆：不写入
+                }
+                String ns = options.namespace() != null && !options.namespace().isBlank()
+                        ? options.namespace() : ctx.namespace();
+                String conv = memoryScope(options, ns);
+                String userPrompt = lastUserPrompt(ctx);
+                saveMemory(ns, conv, "Q: " + userPrompt + "\nA: " + content);
+                if (store instanceof DefaultMemoryStore dms) {
+                    dms.bumpRound(ns);
+                    if (consolidator != null) {
+                        consolidator.maybeConsolidate(ns);
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("记忆写入失败: {}", e.getMessage());
+            }
+        }).subscribeOn(com.agent.util.SdkSchedulers.io()).subscribe();
+    }
+
+    /** 记忆读取范围：sessionId 隔离会话；缺省模型级共享（读写同键，避免只写不读）。 */
+    private static String memoryScope(com.agent.memory.MemoryOptions options, String namespace) {
+        return options.sessionId() != null && !options.sessionId().isBlank()
+                ? options.sessionId().trim() : namespace;
     }
 
     private static String labelOf(MemoryTier tier, String[] defaultLabels) {

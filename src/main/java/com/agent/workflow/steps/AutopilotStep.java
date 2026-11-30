@@ -4,7 +4,6 @@ import com.agent.Agent;
 import com.agent.model.ModelRef;
 import com.agent.serialize.JacksonConfig;
 import com.agent.skill.SkillManager;
-import com.agent.skill.SkillProgress;
 import com.agent.skill.SkillResult;
 import com.agent.util.SdkSchedulers;
 import com.agent.workflow.WorkflowContext;
@@ -92,6 +91,7 @@ public final class AutopilotStep implements WorkflowStep {
     private final String model;                            // provider:model，null 用默认模型
     private final String inputKey;
     private final String outputKey;
+    private final String key;                              // 节点名：outputKey 带 "output." 前缀时取 key
     private final int maxRounds;
     /** 模型调用钩子：生产走 Agent 完整链路；测试注入脚本化响应。 */
     private final Function<String, String> modelCall;
@@ -116,25 +116,28 @@ public final class AutopilotStep implements WorkflowStep {
         this.model = model;
         this.inputKey = inputKey;
         this.outputKey = outputKey;
+        this.key = outputKey != null && outputKey.startsWith("output.")
+                ? outputKey.substring("output.".length()) : null;
         this.maxRounds = Math.max(1, maxRounds);
         this.modelCall = modelCall;
     }
 
     @Override
     public String name() {
-        return "autopilot";
+        return key != null ? key : "autopilot";
     }
 
     @Override
     public Flux<WorkflowEvent> execute(WorkflowContext ctx) {
         String task = String.valueOf(ctx.get(inputKey));
         Map<String, TaskRecord> results = new ConcurrentHashMap<>();   // 子任务 id -> 执行记录
+        String catalog = catalog();   // 技能清单一次执行内不变：整轮编排只构建一次
         ctx.put("autopilot.task", task);
         return Mono.fromCallable(() -> extractCriteria(task))
                 .subscribeOn(SdkSchedulers.io())
                 .flatMapMany(criteria -> {
                     ctx.put("autopilot.criteria", criteria);
-                    return runRounds(ctx, task, criteria, new LinkedHashSet<>(), results, 1, 0);
+                    return runRounds(ctx, task, criteria, new LinkedHashSet<>(), results, 1, 0, catalog);
                 })
                 .onErrorResume(e -> {
                     log.warn("完成标准解析失败：{}", e.getMessage());
@@ -146,7 +149,7 @@ public final class AutopilotStep implements WorkflowStep {
 
     private Flux<WorkflowEvent> runRounds(WorkflowContext ctx, String task, List<String> criteria,
                                           Set<Integer> satisfied, Map<String, TaskRecord> results,
-                                          int round, int idleRounds) {
+                                          int round, int idleRounds, String catalog) {
         if (ctx.isCancelled()) {
             return finish(ctx, results, criteria, satisfied, false, "工作流已取消");
         }
@@ -160,20 +163,22 @@ public final class AutopilotStep implements WorkflowStep {
             return finish(ctx, results, criteria, satisfied, false, "连续两轮未产出可执行子任务");
         }
         return Mono.fromCallable(() ->
-                        parsePlan(callModel(planPrompt(task, criteria, satisfied, results)), criteria))
+                        parsePlan(callModel(planPrompt(task, criteria, satisfied, results, catalog)), criteria))
                 .subscribeOn(SdkSchedulers.io())
                 .flatMapMany(subtasks -> {
                     if (ctx.isCancelled()) {
                         return finish(ctx, results, criteria, satisfied, false, "工作流已取消");
                     }
                     if (subtasks.isEmpty()) {
-                        return runRounds(ctx, task, criteria, satisfied, results, round + 1, idleRounds + 1);
+                        return runRounds(ctx, task, criteria, satisfied, results, round + 1, idleRounds + 1, catalog);
                     }
                     return runLayer(ctx, round, subtasks, new LinkedHashSet<>(), results)
-                            .concatWith(Flux.defer(() -> Flux.just(
-                                    verifyRound(ctx, criteria, satisfied, results, round))))
+                            .concatWith(Flux.defer(() -> Mono.fromCallable(() ->
+                                            verifyRound(ctx, criteria, satisfied, results, round))
+                                    .subscribeOn(SdkSchedulers.io())
+                                    .flatMapMany(Flux::just)))
                             .concatWith(Flux.defer(() -> runRounds(ctx, task, criteria,
-                                    satisfied, results, round + 1, 0)));
+                                    satisfied, results, round + 1, 0, catalog)));
                 });
     }
 
@@ -280,9 +285,7 @@ public final class AutopilotStep implements WorkflowStep {
         if (manager == null) {
             return new TaskOutcome(false, "技能管理器未配置，无法执行 " + t.skill());
         }
-        SkillResult r = manager.execute(t.skill(), t.args(),
-                (SkillProgress) (stage, percent) -> {
-                });
+        SkillResult r = manager.execute(t.skill(), t.args(), null);
         return r == null ? new TaskOutcome(false, "技能无返回: " + t.skill())
                 : new TaskOutcome(r.success(), (r.success() ? "" : "失败: ") + r.output());
     }
@@ -296,13 +299,13 @@ public final class AutopilotStep implements WorkflowStep {
     // ------------------------------------------------------------ 提示词组装与解析
 
     private String planPrompt(String task, List<String> criteria, Set<Integer> satisfied,
-                              Map<String, TaskRecord> results) {
+                              Map<String, TaskRecord> results, String catalog) {
         String done = results.isEmpty() ? "（无）"
                 : results.values().stream()
                         .map(r -> "- [" + r.id() + "] " + truncate(r.output()))
                         .collect(Collectors.joining("\n"));
         String unmet = unmetLines(criteria, satisfied);
-        return PLAN_PROMPT_WITH_GOALS.formatted(MAX_SUBTASKS_PER_ROUND, catalog(), unmet, done, task);
+        return PLAN_PROMPT_WITH_GOALS.formatted(MAX_SUBTASKS_PER_ROUND, catalog, unmet, done, task);
     }
 
     private String unmetLines(List<String> criteria, Set<Integer> satisfied) {
@@ -408,31 +411,30 @@ public final class AutopilotStep implements WorkflowStep {
         results.forEach((id, r) -> outputs.put(id, (r.success() ? "" : "失败：") + r.output()));
         ctx.put("autopilot.results", outputs);
         ctx.put("autopilot.completed", completed);
-        String report;
+        StringBuilder report = new StringBuilder();
         if (criteria == null) {
-            report = (completed ? "完成：完成条件满足" : "未完成：" + reason);
+            report.append(completed ? "完成：完成条件满足" : "未完成：" + reason);
         } else {
-            StringBuilder sb = new StringBuilder();
-            sb.append(completed ? "完成：标准全部满足（" : "未完成：标准满足 ")
+            report.append(completed ? "完成：标准全部满足（" : "未完成：标准满足 ")
                     .append(satisfied.size()).append("/").append(criteria.size()).append("）");
             if (!completed && reason != null) {
-                sb.append("，").append(reason);
+                report.append("，").append(reason);
             }
             for (int i = 1; i <= criteria.size(); i++) {
-                sb.append("\n").append(satisfied.contains(i) ? "[✓] " : "[✗] ")
+                report.append("\n").append(satisfied.contains(i) ? "[✓] " : "[✗] ")
                         .append(i).append(". ").append(criteria.get(i - 1));
             }
-            report = sb.toString();
         }
         if (!outputs.isEmpty()) {
-            report += "\n子任务结果：\n" + outputs.entrySet().stream()
+            report.append("\n子任务结果：\n").append(outputs.entrySet().stream()
                     .map(e -> "- [" + e.getKey() + "] " + truncate(e.getValue()))
-                    .collect(Collectors.joining("\n"));
+                    .collect(Collectors.joining("\n")));
         }
-        ctx.put(outputKey == null ? "output." + name() : outputKey, report);
-        ctx.put("output." + name(), report);
-        ctx.flow(report);   // 报告作为链路流转内容继续下抛
-        ctx.addMessage("[autopilot] " + report);
+        String text = report.toString();
+        ctx.put(outputKey == null ? "output." + name() : outputKey, text);
+        ctx.put("output." + name(), text);
+        ctx.flow(text);   // 报告作为链路流转内容继续下抛
+        ctx.addMessage("[autopilot] " + text);
         String note = completed ? "完成，共 " + results.size() + " 个子任务"
                 : reason + "，标准满足 " + satisfied.size() + "/"
                         + (criteria == null ? 0 : criteria.size());

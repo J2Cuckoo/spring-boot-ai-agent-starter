@@ -287,6 +287,71 @@ class AgentGraphNewModelTest {
     }
 
     @Test
+    void agentGraphNodeExecutesSubgraph() {
+        // 凡能用 agent 的节点位都能用 AgentGraph：子图全新上下文执行，输出继续下抛
+        AgentGraph sub = new AgentGraph(agent)
+                .start("q")
+                .node(echo("inner", "子图结果"))
+                .end("answer");
+
+        AgentGraph graph = new AgentGraph(agent)
+                .start("q")
+                .node("sub", sub)
+                .end();
+
+        String out = graph.execute().input("q", "你好").output();
+        assertThat(out).isEqualTo("子图结果");
+    }
+
+    @Test
+    void subgraphNodeViaFactoryFeedsIntentBranch() {
+        AgentGraph sub = new AgentGraph(agent).start().node(echo("s", "分支子图")).end();
+        GraphNode subNode = GraphNode.of("sub", sub);
+        AgentGraph graph = new AgentGraph(agent)
+                .start("q")
+                .condition(c -> c.when(ctx -> true).then(subNode))
+                .end();
+
+        String out = graph.execute().input("q", "x").output();
+        assertThat(out).isEqualTo("分支子图");
+    }
+
+    @Test
+    void subgraphDefaultExecutorRejectsIntents() {
+        AgentGraph sub = new AgentGraph(agent).start().node(echo("s", "x")).end();
+        assertThatThrownBy(() -> new AgentGraph(sub)
+                .start().condition(c -> c.when(ctx -> true).then(echo("t", "y"))).end())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("意图节点需要图默认 Agent");
+    }
+
+    @Test
+    void childContextSharesVarsButIsolatesFlow() {
+        WorkflowContext ctx = new WorkflowContext();
+        ctx.put("k", "v");
+        ctx.flow("主链内容");
+        WorkflowContext branch = ctx.child();
+        assertThat(branch.get("k")).isEqualTo("v");          // 变量共享
+        assertThat(branch.flow()).isEqualTo("主链内容");
+        branch.flow("分支内容");
+        assertThat(ctx.flow()).isEqualTo("主链内容");         // 分支 flow 不回灌主链
+        ctx.put("k2", "v2");
+        assertThat(branch.get("k2")).isEqualTo("v2");
+    }
+
+    @Test
+    void humanSignalsQueueInWaitOrder() {
+        WorkflowContext ctx = new WorkflowContext();
+        java.util.concurrent.CompletableFuture<WorkflowContext.HumanSignal> a = ctx.awaitHumanSignal();
+        java.util.concurrent.CompletableFuture<WorkflowContext.HumanSignal> b = ctx.awaitHumanSignal();
+        assertThat(ctx.sendHumanSignal(true, "p1")).isTrue();
+        assertThat(a.join().approved()).isTrue();
+        assertThat(ctx.sendHumanSignal(false, "p2")).isTrue();
+        assertThat(b.join().approved()).isFalse();
+        assertThat(ctx.sendHumanSignal(true, "p3")).isFalse();   // 无等待点
+    }
+
+    @Test
     void typedJsonOutputParsesWithoutModelCall() {
         record Report(String title, int score) {
         }

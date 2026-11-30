@@ -9,9 +9,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * AI 门禁：门禁模型先生成目标/研究方向，执行模型按指导产出，门禁模型判定，
  * 达标（score ≥ threshold 或 pass）放行，否则反馈微调循环，maxIterations 兜底。
+ * 逐轮响应式推进：每轮模型调用独立调度到 IO 池，事件逐轮发射。
  */
 public final class AiGateStep implements WorkflowStep {
 
@@ -58,34 +62,39 @@ public final class AiGateStep implements WorkflowStep {
 
     @Override
     public String name() {
-        return "aiGate";
+        return nodeName(outputKey);
     }
 
     @Override
     public Flux<WorkflowEvent> execute(WorkflowContext ctx) {
-        return Mono.fromCallable(() -> run(ctx))
+        AtomicReference<String> feedback = new AtomicReference<>("（无）");
+        AtomicReference<String> result = new AtomicReference<>("");
+        AtomicBoolean settled = new AtomicBoolean(false);
+        return Mono.fromCallable(() -> call(agent, gatekeeper, INSTRUCTION_PROMPT))
                 .subscribeOn(com.agent.util.SdkSchedulers.io())
-                .flatMapMany(Flux::fromIterable);
+                .flatMapMany(instruction -> Flux.range(1, maxIterations)
+                        .concatMap(i -> Mono.fromCallable(() -> {
+                                    String round = call(agent, worker,
+                                            WORKER_PROMPT.formatted(instruction, feedback.get()));
+                                    result.set(round);
+                                    Verdict verdict = verdict(instruction, round);
+                                    boolean pass = verdict.pass() || verdict.score() >= threshold;
+                                    settled.set(pass);
+                                    if (!pass) {
+                                        feedback.set(verdict.feedback());
+                                    }
+                                    return (WorkflowEvent) new WorkflowEvent.Iteration(name(), i,
+                                            "score=" + verdict.score() + (pass ? " 达标" : " 未达标"));
+                                })
+                                .subscribeOn(com.agent.util.SdkSchedulers.io()))
+                        .takeUntil(e -> settled.get()))
+                .doOnComplete(() -> record(ctx, result.get()));
     }
 
-    private java.util.List<WorkflowEvent> run(WorkflowContext ctx) {
-        java.util.List<WorkflowEvent> events = new java.util.ArrayList<>();
-        String instruction = call(agent, gatekeeper, INSTRUCTION_PROMPT);
-        String feedback = "（无）";
-        String result = "";
-        for (int i = 1; i <= maxIterations; i++) {
-            result = call(agent, worker, WORKER_PROMPT.formatted(instruction, feedback));
-            Verdict verdict = verdict(instruction, result);
-            events.add(new WorkflowEvent.Iteration(name(), i,
-                    "score=" + verdict.score() + (verdict.pass() ? " 达标" : " 未达标")));
-            if (verdict.pass() || verdict.score() >= threshold) {
-                break;
-            }
-            feedback = verdict.feedback();
-        }
+    private void record(WorkflowContext ctx, String result) {
         ctx.put(outputKey, result);
-        ctx.addMessage("[aiGate] " + result);
-        return events;
+        ctx.addMessage("[" + name() + "] " + result);
+        ctx.flow(result);   // 结果作为链路流转内容继续下抛
     }
 
     private Verdict verdict(String instruction, String result) {
@@ -110,5 +119,10 @@ public final class AiGateStep implements WorkflowStep {
 
     private String call(Agent a, String model, String prompt) {
         return a.chat(prompt).using(model).write();
+    }
+
+    /** 节点名取自输出键（output.<key> → key），与 SequentialStep 的输出约定对齐。 */
+    static String nodeName(String outputKey) {
+        return outputKey.startsWith("output.") ? outputKey.substring("output.".length()) : outputKey;
     }
 }

@@ -129,7 +129,7 @@ class RagMemoryOptionsTest {
 
         InterceptorContext c = ctx("openai:m");
         c.attr(MemoryInterceptor.OPTIONS_KEY,
-                new com.agent.memory.MemoryOptions(null, MemoryTier.LONG_TERM, "custom-ns"));
+                new com.agent.memory.MemoryOptions(null, MemoryTier.LONG_TERM, "custom-ns", null));
 
         ChatRequest req = interceptor.before(ChatRequest.builder()
                 .addMessage(Message.user("hi")).build(), c).block();
@@ -147,7 +147,7 @@ class RagMemoryOptionsTest {
 
         InterceptorContext c = ctx("openai:m");
         c.attr(MemoryInterceptor.OPTIONS_KEY,
-                new com.agent.memory.MemoryOptions(false, null, null));   // .memory().enabled(false)
+                new com.agent.memory.MemoryOptions(false, null, null, null));   // .memory().enabled(false)
 
         ChatRequest req = interceptor.before(ChatRequest.builder()
                 .addMessage(Message.user("hi")).build(), c).block();

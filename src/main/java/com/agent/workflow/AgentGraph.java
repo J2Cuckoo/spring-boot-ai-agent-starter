@@ -40,8 +40,9 @@ import java.util.function.Supplier;
  * （字符串，先声明后引用、先引用后声明均可，{@code end} 收口时解析）——引用复用同一绑定，
  * 不新建节点、不重复占 key。</p>
  *
- * <p>节点形态（{@link GraphNode}）：模型（{@code of}）、自定义步骤（{@code step}，包内扩展用）；
- * 意图经链上方法声明，不经 {@link GraphNode} 工厂。</p>
+ * <p>节点形态（{@link GraphNode}）：模型（{@code of(key, agent)}）、子图
+ * （{@code of(key, subGraph)}——凡能用 agent 的节点位，同样能用 {@link AgentGraph}）、
+ * 自定义步骤（{@code step}，包内扩展用）；意图经链上方法声明，不经 {@link GraphNode} 工厂。</p>
  *
  * <pre>{@code
  * GraphNode hi = GraphNode.of("hi");                       // 分支用预定义节点
@@ -70,7 +71,8 @@ import java.util.function.Supplier;
  */
 public final class AgentGraph {
 
-    private final Agent agent;
+    private final Agent agent;               // 图默认 agent（null = 默认执行体是子图）
+    private final AgentGraph defaultGraph;   // 图默认执行体为子图（与 agent 互斥）
     private final String name;
     private final List<WorkflowStep> steps = new ArrayList<>();
     /** 节点 key 注册表：图内唯一，重复即报错。 */
@@ -93,7 +95,25 @@ public final class AgentGraph {
 
     /** 带名构造（便于嵌套引用与诊断日志）。 */
     public AgentGraph(Agent agent, String name) {
+        this(agent, null, name);
+    }
+
+    /** 子图构造：图默认执行体为另一个 {@link AgentGraph}——流程节点缺省 agent 时由子图执行。 */
+    public AgentGraph(AgentGraph defaultGraph) {
+        this(null, defaultGraph, null);
+    }
+
+    /** 子图构造带名。意图节点需要真实 Agent，本形态下声明意图会报错。 */
+    public AgentGraph(AgentGraph defaultGraph, String name) {
+        this(null, defaultGraph, name);
+    }
+
+    private AgentGraph(Agent agent, AgentGraph defaultGraph, String name) {
+        if (agent == null && defaultGraph == null) {
+            throw new IllegalArgumentException("AgentGraph 需要默认 agent 或默认子图");
+        }
         this.agent = agent;
+        this.defaultGraph = defaultGraph;
         this.name = name == null || name.isBlank() ? "graph" : name;
     }
 
@@ -169,6 +189,20 @@ public final class AgentGraph {
         return this;
     }
 
+    /** 流程节点：默认 key、指定执行子图——凡能用 agent 的节点位，同样能用 {@link AgentGraph}。 */
+    public AgentGraph node(AgentGraph subgraph) {
+        checkDefining();
+        steps.add(attach(GraphNode.of(subgraph)).boundStep());
+        return this;
+    }
+
+    /** 流程节点：自定义 key + 指定执行子图（全新上下文执行，输出继续下抛）。 */
+    public AgentGraph node(String key, AgentGraph subgraph) {
+        checkDefining();
+        steps.add(attach(GraphNode.of(key, subgraph)).boundStep());
+        return this;
+    }
+
     /**
      * 流程节点：引用预定义 {@link GraphNode}（多处引用复用绑定）。意图不经此声明——
      * 七类意图是 {@code condition} 等同名链上方法，与 {@code node} 同级。
@@ -219,10 +253,13 @@ public final class AgentGraph {
         return intent(spec, JudgeAdversarialIntent::new, "judgeAdversarial");
     }
 
-    /** 意图节点统一接入：构建意图声明 → 作为流程节点挂载到主链。 */
+    /** 意图节点统一接入：构建意图声明 → 作为流程节点挂载到主链。意图需要真实 Agent，子图默认执行体下不可用。 */
     private <T extends com.agent.workflow.intent.IntentSpec> AgentGraph intent(
             Function<T, T> spec, Supplier<T> create, String autoPrefix) {
         checkDefining();
+        if (agent == null) {
+            throw new IllegalStateException("意图节点需要图默认 Agent（new AgentGraph(agent)）；当前图默认执行体是子图");
+        }
         steps.add(attach(GraphNode.intent(spec.apply(create.get()), autoPrefix)).boundStep());
         return this;
     }
@@ -257,7 +294,25 @@ public final class AgentGraph {
         return runContext(inputs).get(outputKey);
     }
 
+    /**
+     * 内部：响应式执行一次已定义工作流（子图节点经此桥接，子图事件并入父链事件流，
+     * 不阻塞占用 IO 线程）。ctx 须已装载输入键并把输入写入 flow；结束时做 end 收口
+     * （最终内容记录于输出键），调用方经 {@code ctx.get(outputKey)} 读取。
+     */
+    public Flux<WorkflowEvent> runReactive(WorkflowContext ctx) {
+        if (!ended || outputKey == null) {
+            throw new IllegalStateException("子图定义未完成：必须以 .start(输入键) 开始、.end(输出键) 结尾");
+        }
+        return new WorkflowOrchestrator().run(stepEntry(), ctx)
+                .doOnComplete(() -> ctx.put(outputKey, ctx.flow()));
+    }
+
+    /** 图默认 Agent；默认执行体为子图时抛出明确错误（意图节点与 JSON 纠偏都需要真实 Agent）。 */
     public Agent agentRef() {
+        if (agent == null) {
+            throw new IllegalStateException("图默认执行体是子图（new AgentGraph(subGraph)），没有可直接调用的 Agent；"
+                    + "如需子图执行请用 .node(subGraph) 显式声明节点");
+        }
         return agent;
     }
 
@@ -273,15 +328,6 @@ public final class AgentGraph {
         return name;
     }
 
-    /** 供嵌套引用的输入/输出契约描述。 */
-    Map<String, Object> contract() {
-        Map<String, Object> c = new java.util.LinkedHashMap<>();
-        c.put("name", name);
-        c.put("input", inputKey);
-        c.put("output", outputKey);
-        return c;
-    }
-
     // ------------------------------------------------------------ key 注册与节点挂载
 
     /**
@@ -294,7 +340,7 @@ public final class AgentGraph {
         if (bound != null) {
             return bound;
         }
-        bound = node.bind(registerKey(node.customKey(), node.autoPrefix()), agent, binder());
+        bound = node.bind(registerKey(node.customKey(), node.autoPrefix()), this, binder());
         attachedNodes.put(node, bound);
         nodesByKey.put(bound.key(), bound);
         return bound;

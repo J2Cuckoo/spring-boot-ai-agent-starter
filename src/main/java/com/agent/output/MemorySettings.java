@@ -14,6 +14,7 @@ public final class MemorySettings {
     private Boolean enabled;
     private MemoryTier tier;
     private String namespace;
+    private String sessionId;
 
     MemorySettings(Conversation conversation) {
         this.conversation = conversation;
@@ -37,13 +38,19 @@ public final class MemorySettings {
         return this;
     }
 
+    /** 会话 ID：同会话读写共享记忆（缺省模型级共享，即同模型全部会话共用一条记忆线）。 */
+    public MemorySettings sessionId(String sessionId) {
+        this.sessionId = sessionId;
+        return this;
+    }
+
     /** 回到 Conversation 继续其他配置。 */
     public Conversation end() {
         return conversation;
     }
 
     MemoryOptions toOptions() {
-        return new MemoryOptions(enabled, tier, namespace);
+        return new MemoryOptions(enabled, tier, namespace, sessionId);
     }
 
     // ------------------------------------------------------------ 终结委托（与 Conversation 一致）

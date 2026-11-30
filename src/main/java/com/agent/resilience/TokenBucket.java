@@ -44,10 +44,4 @@ public final class TokenBucket {
             }
         }
     }
-
-    public double availableTokens() {
-        State s = state.get();
-        return Math.min(capacity,
-                s.tokens() + (System.nanoTime() - s.lastRefillNanos()) / 1e9 * refillPerSecond);
-    }
 }

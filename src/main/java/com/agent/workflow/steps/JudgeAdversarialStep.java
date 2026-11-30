@@ -9,9 +9,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * 裁判对抗：裁判模型指定目标，两方执行模型从不同角度产出，裁判对比判定优缺点
  * 并同步给两方，双方整合后重新产出，循环到任意一方达标。
+ * 逐轮响应式推进：每轮模型调用独立调度到 IO 池，事件逐轮发射。
  */
 public final class JudgeAdversarialStep implements WorkflowStep {
 
@@ -64,43 +68,52 @@ public final class JudgeAdversarialStep implements WorkflowStep {
 
     @Override
     public String name() {
-        return "judgeAdversarial";
+        return AiGateStep.nodeName(outputKey);
     }
 
     @Override
     public Flux<WorkflowEvent> execute(WorkflowContext ctx) {
-        return Mono.fromCallable(() -> run(ctx))
+        AtomicReference<String> feedbackA = new AtomicReference<>("（无）");
+        AtomicReference<String> feedbackB = new AtomicReference<>("（无）");
+        AtomicReference<String> resultA = new AtomicReference<>("");
+        AtomicReference<String> resultB = new AtomicReference<>("");
+        AtomicReference<Judgement> last = new AtomicReference<>();
+        AtomicBoolean settled = new AtomicBoolean(false);
+        return Mono.fromCallable(() -> call(agent, judge, TARGET_PROMPT))
                 .subscribeOn(com.agent.util.SdkSchedulers.io())
-                .flatMapMany(Flux::fromIterable);
+                .flatMapMany(target -> Flux.range(1, maxIterations)
+                        .concatMap(i -> Mono.fromCallable(() -> {
+                                    String a = call(agent, sideA,
+                                            SIDE_PROMPT.formatted(target, "工程效率优先", feedbackA.get()));
+                                    String b = call(agent, sideB,
+                                            SIDE_PROMPT.formatted(target, "稳健与可维护性优先", feedbackB.get()));
+                                    resultA.set(a);
+                                    resultB.set(b);
+                                    Judgement j = judge(target, a, b);
+                                    last.set(j);
+                                    settled.set(j.passA() || j.passB());
+                                    if (!settled.get()) {
+                                        feedbackA.set("优点：" + j.prosA() + "；缺点：" + j.consA()
+                                                + "；对方优点：" + j.prosB());
+                                        feedbackB.set("优点：" + j.prosB() + "；缺点：" + j.consB()
+                                                + "；对方优点：" + j.prosA());
+                                    }
+                                    return (WorkflowEvent) new WorkflowEvent.Iteration(name(), i,
+                                            "A " + (j.passA() ? "达标" : "未达标")
+                                                    + " / B " + (j.passB() ? "达标" : "未达标"));
+                                })
+                                .subscribeOn(com.agent.util.SdkSchedulers.io()))
+                        .takeUntil(e -> settled.get()))
+                .doOnComplete(() -> record(ctx, last.get(), resultA.get(), resultB.get()));
     }
 
-    private java.util.List<WorkflowEvent> run(WorkflowContext ctx) {
-        java.util.List<WorkflowEvent> events = new java.util.ArrayList<>();
-        String target = call(agent, judge, TARGET_PROMPT);
-        String feedbackA = "（无）";
-        String feedbackB = "（无）";
-        String resultA = "";
-        String resultB = "";
-        boolean passA = false;
-        boolean passB = false;
-        for (int i = 1; i <= maxIterations; i++) {
-            resultA = call(agent, sideA, SIDE_PROMPT.formatted(target, "工程效率优先", feedbackA));
-            resultB = call(agent, sideB, SIDE_PROMPT.formatted(target, "稳健与可维护性优先", feedbackB));
-            Judgement j = judge(target, resultA, resultB);
-            passA = j.passA();
-            passB = j.passB();
-            events.add(new WorkflowEvent.Iteration(name(), i,
-                    "A " + (passA ? "达标" : "未达标") + " / B " + (passB ? "达标" : "未达标")));
-            if (passA || passB) {
-                break;
-            }
-            feedbackA = "优点：" + j.prosA() + "；缺点：" + j.consA() + "；对方优点：" + j.prosB();
-            feedbackB = "优点：" + j.prosB() + "；缺点：" + j.consB() + "；对方优点：" + j.prosA();
-        }
-        String winner = passA && !passB ? resultA : passB && !passA ? resultB : resultA + "\n\n---\n\n" + resultB;
+    private void record(WorkflowContext ctx, Judgement j, String resultA, String resultB) {
+        String winner = j != null && j.passA() && !j.passB() ? resultA
+                : j != null && j.passB() && !j.passA() ? resultB
+                : resultA + "\n\n---\n\n" + resultB;
         ctx.put(outputKey, winner);
-        ctx.addMessage("[judgeAdversarial] " + winner);
-        return events;
+        ctx.addMessage("[" + name() + "] " + winner);
+        ctx.flow(winner);   // 获胜方结果作为链路流转内容继续下抛
     }
 
     private record Judgement(boolean passA, boolean passB, String prosA, String consA,

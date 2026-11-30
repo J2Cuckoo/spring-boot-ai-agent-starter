@@ -54,13 +54,14 @@ public final class DefaultMemoryStore implements MemoryStore {
         String redisKey = redisKey(namespace, key, tier);
         switch (tier) {
             case TEMPORARY -> {
+                // 读取期望值与写入合并为 Redis 端原子比较：并发写不丢失、不乱序覆盖
                 String existing = redis.get(redisKey);
-                if (!reverseOptimizer.shouldOverwrite(existing, json)) {
+                boolean overwrite = reverseOptimizer.shouldOverwrite(existing, json);
+                if (redis.setexIfMatch(redisKey, existing, json, config.temporaryTtl(), overwrite)) {
+                    hot.evict(redisKey);   // 失效旧缓存，下次高频访问再晋升
+                } else {
                     log.debug("记忆冲突且反向优化关闭，保留原记忆: {}", redisKey);
-                    return;
                 }
-                redis.setex(redisKey, json, config.temporaryTtl());
-                hot.evict(redisKey);   // 失效旧缓存，下次高频访问再晋升
             }
             case SHORT_TERM -> redis.setex(redisKey, json, config.shortTermTtl());
             case LONG_TERM -> {
@@ -83,19 +84,23 @@ public final class DefaultMemoryStore implements MemoryStore {
                     yield Optional.of(cached);
                 }
                 String fromRedis = redis.get(redisKey);
-                if (fromRedis != null) {
-                    hot.recordAccess(redisKey, fromRedis);
+                if (fromRedis != null && hot.recordAccess(redisKey)) {
+                    // 晋升时以 Redis 当前值为准：不把并发写之前的旧值缓存住
+                    String fresh = redis.get(redisKey);
+                    if (fresh != null) {
+                        hot.put(redisKey, fresh);
+                        fromRedis = fresh;
+                    }
                 }
                 yield Optional.ofNullable(fromRedis);
             }
             case SHORT_TERM -> Optional.ofNullable(redis.get(redisKey));
             case LONG_TERM -> {
-                Optional<String> body = longTerm.read(namespace, key);
-                if (body.isEmpty()) {
+                // Redis 索引在则正文有效（forget 同时删索引与正文）
+                if (redis.get(indexKey(namespace, key)) == null) {
                     yield Optional.empty();
                 }
-                // 校验 Redis 索引仍存在（索引在则正文有效）
-                yield body;
+                yield longTerm.read(namespace, key);
             }
         };
         return json.map(j -> {
@@ -135,11 +140,11 @@ public final class DefaultMemoryStore implements MemoryStore {
         redis.del(roundKey(namespace));
     }
 
-    /** 枚举某命名空间下全部临时记忆（整合浓缩用，上限 64 条）。 */
+    /** 枚举某命名空间下全部临时记忆（整合浓缩用，上限 64 条；SCAN 游标遍历，不阻塞 Redis）。 */
     public List<String> listTemporary(String namespace) {
         String keyPrefix = prefix(namespace) + MemoryTier.TEMPORARY + ":";
         List<String> values = new ArrayList<>();
-        for (String key : redis.keys(keyPrefix + "*")) {
+        for (String key : redis.scan(keyPrefix + "*")) {
             String v = redis.get(key);
             if (v != null) {
                 values.add(key.substring(keyPrefix.length()) + "=" + v);

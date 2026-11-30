@@ -8,7 +8,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 单次调用的拦截上下文：会话 ID、模型命名空间、模型配置、宿主 Agent 引用与扩展属性。
+ * 单次调用的拦截上下文：请求追踪 ID、模型命名空间、模型配置、宿主 Agent 引用与扩展属性。
  */
 public final class InterceptorContext {
 
@@ -24,6 +24,7 @@ public final class InterceptorContext {
         this.agent = agent;
     }
 
+    /** 单次请求追踪 ID（日志关联用）；会话记忆键经 {@code memory().sessionId(...)} 声明。 */
     public String conversationId() {
         return conversationId;
     }

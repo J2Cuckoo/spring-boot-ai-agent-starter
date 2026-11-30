@@ -43,10 +43,8 @@ public final class AgentNodeStep implements WorkflowStep {
     public Flux<WorkflowEvent> execute(WorkflowContext ctx) {
         String input = String.valueOf(ctx.flow());
         if (call != null) {
-            return Mono.fromCallable(() -> {
-                        record(ctx, call.apply(input));
-                        return (WorkflowEvent) new WorkflowEvent.StepCompleted(key, ctx.flow());
-                    })
+            // 生命周期事件由 SequentialStep.wrap 统一补发，这里只记录输出
+            return Mono.<WorkflowEvent>fromRunnable(() -> record(ctx, call.apply(input)))
                     .subscribeOn(com.agent.util.SdkSchedulers.io())
                     .flux();
         }

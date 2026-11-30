@@ -1,5 +1,7 @@
 package com.agent.workflow;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -12,6 +14,8 @@ import java.util.function.Consumer;
  * subscribe 声明在 stream 之后、output 之前；output 阻塞至事件流消费完毕，返回 end 声明的输出值。
  */
 public final class GraphStreamExecution {
+
+    private static final Logger log = LoggerFactory.getLogger(GraphStreamExecution.class);
 
     private final AgentGraph graph;
     private final Map<String, Object> inputs;
@@ -51,9 +55,17 @@ public final class GraphStreamExecution {
         WorkflowContext ctx = new WorkflowContext();
         inputs.forEach(ctx::put);
         WorkflowStep entry = graph.stepEntry();
-        Flux<WorkflowEvent> flow = new WorkflowOrchestrator().run(entry, ctx);
+        // 回调切到 IO 池分发并隔离异常：回调抛错/阻塞不影响工作流推进与事件源线程
+        Flux<WorkflowEvent> flow = new WorkflowOrchestrator().run(entry, ctx)
+                .publishOn(com.agent.util.SdkSchedulers.io());
         for (Consumer<WorkflowEvent> callback : callbacks) {
-            flow = flow.doOnNext(callback);
+            flow = flow.doOnNext(e -> {
+                try {
+                    callback.accept(e);
+                } catch (Exception ex) {
+                    log.warn("流式订阅回调异常（已跳过）: {}", ex.getMessage());
+                }
+            });
         }
         if (errorCallback != null) {
             flow = flow.doOnError(errorCallback);

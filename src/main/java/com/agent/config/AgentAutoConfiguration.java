@@ -452,7 +452,7 @@ public class AgentAutoConfiguration {
      * @Autowired private AgentGraph agentGraph;   // 本类专属的空白图
      *
      * AgentGraph graph = agentGraph.start("question")
-     *         .node(ctx -> "回答：" + ctx.get("question"))
+     *         .node("answer")
      *         .end("answer");
      * }</pre>
      */
@@ -490,7 +490,6 @@ public class AgentAutoConfiguration {
         Agent.Builder builder = Agent.builder()
                 .defaultModel(props.getDefaultModel())
                 .modelRegistry(modelRegistry)
-                .gate(props.getGate().isHumanGate(), props.getGate().getModel())
                 .skillManager(skillManager)
                 // 注解工具：Bean 初始化顺序不确定，注册表经 toolSource 在首次对话时解析
                 .toolSource(annotatedTools::all);

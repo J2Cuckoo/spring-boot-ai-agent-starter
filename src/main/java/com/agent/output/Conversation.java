@@ -238,11 +238,16 @@ public final class Conversation {
         } catch (Exception first) {
             String hint = "上一次输出非法 JSON（" + first.getMessage() + "）。只输出符合该结构的合法 JSON。";
             String retry = agent.blockingResponse(target.extraSystem(hint), true).content();
-            try {
-                return JacksonConfig.mapper().readValue(stripCodeFence(retry), type);
-            } catch (Exception second) {
-                throw new JsonOutputException(second.getMessage(), raw);
-            }
+            return parseStrict(retry, type, raw);
+        }
+    }
+
+    /** 解析 JSON，失败抛 {@link JsonOutputException}（originalRaw 保留首次原文便于诊断）。 */
+    public static <T> T parseStrict(String json, Class<T> type, String originalRaw) {
+        try {
+            return JacksonConfig.mapper().readValue(stripCodeFence(json), type);
+        } catch (Exception e) {
+            throw new JsonOutputException(e.getMessage(), originalRaw);
         }
     }
 
@@ -274,9 +279,9 @@ public final class Conversation {
 
     public ChatRequest toRequest(boolean stream, boolean json) {
         ChatRequest.Builder b = base != null ? base.toBuilder() : ChatRequest.builder();
-        if (base == null) {
-            b.addMessage(Message.user(prompt));
-        }
+        List<Message> messages = new ArrayList<>(base != null
+                ? base.messages()
+                : List.of(Message.user(prompt)));
         String sys = system != null ? system
                 : systemTemplate != null ? renderTemplate(systemTemplate, variables)
                 : null;
@@ -292,14 +297,13 @@ public final class Conversation {
         }
         String fullSystem = sb.length() == 0 ? null : sb.toString();
         if (fullSystem != null) {
-            List<Message> messages = new ArrayList<>(b.build().messages());
             if (!messages.isEmpty() && messages.get(0).role() == Message.Role.SYSTEM) {
                 messages.set(0, Message.system(messages.get(0).content() + "\n" + fullSystem));
             } else {
                 messages.add(0, Message.system(fullSystem));
             }
-            b.messages(messages);
         }
+        b.messages(messages);
         b.stream(stream);
         if (json) {
             b.responseFormat("json");
