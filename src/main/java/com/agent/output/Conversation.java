@@ -34,6 +34,8 @@ public final class Conversation {
     private Integer maxTokens;
     private String using;
     private final List<ToolSpec> tools = new ArrayList<>();
+    /** 显式声明过工具（tools/tool/noTools）后不再自动注入全部注册工具。 */
+    private boolean explicitTools;
     private boolean terminated;
     private boolean streamMode;
 
@@ -47,6 +49,10 @@ public final class Conversation {
         this.agent = agent;
         this.prompt = null;
         this.base = base;
+        if (!base.tools().isEmpty()) {
+            tools.addAll(base.tools());
+            explicitTools = true;
+        }
     }
 
     // ------------------------------------------------------------ 中间配置
@@ -90,6 +96,7 @@ public final class Conversation {
     public Conversation tool(ToolSpec tool) {
         requireActive();
         tools.add(tool);
+        explicitTools = true;
         return this;
     }
 
@@ -97,6 +104,37 @@ public final class Conversation {
     public Conversation tool(com.agent.contract.Tool tool) {
         requireActive();
         tools.add(tool.spec());
+        explicitTools = true;
+        return this;
+    }
+
+    /**
+     * 指定本次对话可用工具：只加载列出的工具（按已注册工具名解析），未列出的不提供给模型。
+     * 未注册名称直接报错并给出可用列表。与此相对，不调用本方法则默认自动加载全部注册工具。
+     */
+    public Conversation tools(String... names) {
+        requireActive();
+        List<com.agent.contract.ToolSpec> all = agent.toolSpecs();
+        List<com.agent.contract.ToolSpec> selected = new ArrayList<>(names.length);
+        for (String n : names) {
+            com.agent.contract.ToolSpec s = all.stream()
+                    .filter(t -> t.name().equals(n))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("未注册工具: " + n
+                            + "（可用: " + all.stream().map(com.agent.contract.ToolSpec::name).toList() + "）"));
+            selected.add(s);
+        }
+        tools.clear();
+        tools.addAll(selected);
+        explicitTools = true;
+        return this;
+    }
+
+    /** 显式禁用本次对话的工具加载（SDK 内部调用使用；宿主一般无需调用）。 */
+    public Conversation noTools() {
+        requireActive();
+        tools.clear();
+        explicitTools = true;
         return this;
     }
 
@@ -206,8 +244,7 @@ public final class Conversation {
         try {
             return JacksonConfig.mapper().readValue(stripCodeFence(raw), type);
         } catch (Exception first) {
-            String hint = "上一次输出不是合法 JSON（" + first.getMessage() + "）。请只输出符合该结构的合法 JSON，"
-                    + "不要任何解释、注释或 Markdown 代码块标记。";
+            String hint = "上一次输出非法 JSON（" + first.getMessage() + "）。只输出符合该结构的合法 JSON。";
             String retry = agent.blockingResponse(target.extraSystem(hint), true).content();
             try {
                 return JacksonConfig.mapper().readValue(stripCodeFence(retry), type);
@@ -259,7 +296,7 @@ public final class Conversation {
             sb.append(extra).append('\n');
         }
         if (json) {
-            sb.append("请只输出合法 JSON，不要任何解释或 Markdown 代码块标记。");
+            sb.append("只输出合法 JSON。");
         }
         String fullSystem = sb.length() == 0 ? null : sb.toString();
         if (fullSystem != null) {
@@ -281,8 +318,16 @@ public final class Conversation {
         if (maxTokens != null) {
             b.maxTokens(maxTokens);
         }
-        if (!tools.isEmpty()) {
-            b.tools(tools);
+        if (explicitTools) {
+            if (!tools.isEmpty()) {
+                b.tools(tools);
+            }
+        } else {
+            // 默认自动加载：全部注册工具提供给模型，由模型自行选择调用
+            List<ToolSpec> auto = agent.toolSpecs();
+            if (!auto.isEmpty()) {
+                b.tools(auto);
+            }
         }
         return b.build();
     }

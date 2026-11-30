@@ -41,7 +41,7 @@ public final class AgentJsonSchema {
                     + " 用于 JSON 输出（write(Class)）时字段必须标注 @AgentJsonFormatFiled"
                     + "（desc 必填，可加 format），未标注任何字段");
         }
-        StringBuilder sb = new StringBuilder("请输出 JSON 对象，只包含以下字段（不要输出其他字段）：\n");
+        StringBuilder sb = new StringBuilder("输出 JSON 对象，仅含以下字段：\n");
         for (Field f : annotated) {
             AgentJsonFormatFiled a = f.getAnnotation(AgentJsonFormatFiled.class);
             String desc = a.desc();

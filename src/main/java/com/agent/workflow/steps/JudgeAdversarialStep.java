@@ -16,16 +16,25 @@ import reactor.core.publisher.Mono;
 public final class JudgeAdversarialStep implements WorkflowStep {
 
     private static final String TARGET_PROMPT = """
-            你是裁判。请指定本次对抗的目标结果与验收要求，只输出目标描述。""";
+            制定对抗目标与验收要求。只输出目标。""";
 
     private static final String SIDE_PROMPT = """
-            你的任务目标：\n%s\n\n你从「%s」角度提出方案。\
-            如有前轮裁判反馈，请整合改进：\n%s\n\n只输出你的方案。""";
+            目标：
+            %s
+            立场：%s
+            反馈（据此改进）：
+            %s
+            只输出方案。""";
 
     private static final String JUDGE_PROMPT = """
-            你是裁判。对比以下两方结果，只输出 JSON：\
-            {"passA": true/false, "passB": true/false, "prosA": "...", "consA": "...", \
-            "prosB": "...", "consB": "..."}\n\n目标：\n%s\n\n甲方：\n%s\n\n乙方：\n%s""";
+            对比两方结果。
+            输出JSON：{"passA":true或false,"passB":true或false,"prosA":"优点","consA":"缺点","prosB":"优点","consB":"缺点"}
+            目标：
+            %s
+            甲方：
+            %s
+            乙方：
+            %s""";
 
     private final Agent agent;
     private final String judge;
@@ -44,6 +53,15 @@ public final class JudgeAdversarialStep implements WorkflowStep {
         this.outputKey = outputKey == null ? "output.judgeAdversarial" : outputKey;
     }
 
+    /** 模型用 {@link com.agent.model.ModelRef} 指定（null 用默认模型）。 */
+    public JudgeAdversarialStep(Agent agent, com.agent.model.ModelRef judge,
+                                com.agent.model.ModelRef sideA, com.agent.model.ModelRef sideB,
+                                int maxIterations, String outputKey) {
+        this(agent, judge == null ? null : judge.ref(),
+                sideA == null ? null : sideA.ref(),
+                sideB == null ? null : sideB.ref(), maxIterations, outputKey);
+    }
+
     @Override
     public String name() {
         return "judgeAdversarial";
@@ -59,8 +77,8 @@ public final class JudgeAdversarialStep implements WorkflowStep {
     private java.util.List<WorkflowEvent> run(WorkflowContext ctx) {
         java.util.List<WorkflowEvent> events = new java.util.ArrayList<>();
         String target = call(agent, judge, TARGET_PROMPT);
-        String feedbackA = "（首轮，暂无反馈）";
-        String feedbackB = "（首轮，暂无反馈）";
+        String feedbackA = "（无）";
+        String feedbackB = "（无）";
         String resultA = "";
         String resultB = "";
         boolean passA = false;
@@ -106,6 +124,6 @@ public final class JudgeAdversarialStep implements WorkflowStep {
     }
 
     private String call(Agent a, String model, String prompt) {
-        return a.chat(prompt).using(model).write();
+        return a.chat(prompt).using(model).noTools().write();
     }
 }

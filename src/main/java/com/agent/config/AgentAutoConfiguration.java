@@ -67,6 +67,16 @@ public class AgentAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(AgentAutoConfiguration.class);
 
+    /**
+     * 注解工具注册表：扫描全部 Bean 中带 {@code @AgentTool} 的 public 方法并登记，
+     * 供 Agent 经 toolSource 延迟加载。static 声明避免 BPP 过早实例化。
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public static AnnotatedToolRegistry agentToolRegistry() {
+        return new AnnotatedToolRegistry();
+    }
+
     // ------------------------------------------------------------ 传输与容错
 
     @Bean(destroyMethod = "close")
@@ -475,12 +485,15 @@ public class AgentAutoConfiguration {
                        ObjectProvider<LoggingInterceptor> logging,
                        ObjectProvider<Interceptor> customInterceptors,
                        ObjectProvider<Tool> toolBeans,
+                       AnnotatedToolRegistry annotatedTools,
                        AgentHolder holder) {
         Agent.Builder builder = Agent.builder()
                 .defaultModel(props.getDefaultModel())
                 .modelRegistry(modelRegistry)
                 .gate(props.getGate().isHumanGate(), props.getGate().getModel())
-                .skillManager(skillManager);
+                .skillManager(skillManager)
+                // 注解工具：Bean 初始化顺序不确定，注册表经 toolSource 在首次对话时解析
+                .toolSource(annotatedTools::all);
 
         // 记忆：enabled=false 完全关闭；默认开启（优先自定义 Bean，其次 Redis 默认实现）
         if (props.getMemory().isEnabled()) {
@@ -558,9 +571,10 @@ public class AgentAutoConfiguration {
                                                      AgentHolder holder) {
             // 整合浓缩交给默认模型（经 AgentHolder 延迟解引用，装配期打破循环）
             return new MemoryConsolidator(store, toMemoryConfig(props),
-                    transcripts -> holder.get().write(
-                            "把以下对话记忆整合浓缩为长期记忆要点，逐条列出，只输出要点：\n\n"
-                                    + String.join("\n", transcripts)));
+                    transcripts -> holder.get().chat(
+                                    "将对话整理为要点列表，每条一行：\n\n"
+                                            + String.join("\n", transcripts))
+                            .noTools().write());
         }
 
         @Bean

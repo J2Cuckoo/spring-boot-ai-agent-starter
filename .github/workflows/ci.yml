@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.name }} / JDK ${{ matrix.java }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Spring Boot 3.2 基线（发布产物构建）
+            java: 17
+            args: ''
+          - name: Spring Boot 3.2 基线（发布产物构建）
+            java: 21
+            args: ''
+          - name: Spring Boot 4.1 兼容验证
+            java: 17
+            args: '-Pspring-boot4'
+          - name: Spring Boot 4.1 兼容验证
+            java: 21
+            args: '-Pspring-boot4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      # 注意：只跑到 test 阶段；verify 阶段会触发 GPG 签名（无密钥环境会失败）
+      - name: Build and test
+        run: mvn -B clean test ${{ matrix.args }}

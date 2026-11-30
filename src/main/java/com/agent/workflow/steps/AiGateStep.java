@@ -16,16 +16,21 @@ import reactor.core.publisher.Mono;
 public final class AiGateStep implements WorkflowStep {
 
     private static final String INSTRUCTION_PROMPT = """
-            你是门禁（gatekeeper）。请为执行方生成一段明确的目标或研究方向指令，\
-            包含验收要点。只输出指令本身。""";
+            为执行方生成目标指令，含验收要点。只输出指令。""";
 
     private static final String WORKER_PROMPT = """
-            请严格按照以下指令完成任务：\n%s\n\n如有前轮反馈，请据此改进：\n%s""";
+            指令：
+            %s
+            反馈（据此改进）：
+            %s""";
 
     private static final String VERDICT_PROMPT = """
-            你是门禁（gatekeeper）。判定以下结果是否达标。\
-            只输出 JSON：{"pass": true/false, "score": 0到1的小数, "feedback": "改进建议"}\n\n\
-            指令：\n%s\n\n结果：\n%s""";
+            判定结果是否达标。
+            输出JSON：{"pass":true或false,"score":0到1的小数,"feedback":"改进建议"}
+            指令：
+            %s
+            结果：
+            %s""";
 
     private final Agent agent;
     private final String gatekeeper;    // provider:model
@@ -44,6 +49,13 @@ public final class AiGateStep implements WorkflowStep {
         this.outputKey = outputKey == null ? "output.aiGate" : outputKey;
     }
 
+    /** 模型用 {@link com.agent.model.ModelRef} 指定（null 用默认模型）。 */
+    public AiGateStep(Agent agent, com.agent.model.ModelRef gatekeeper, com.agent.model.ModelRef worker,
+                      double threshold, int maxIterations, String outputKey) {
+        this(agent, gatekeeper == null ? null : gatekeeper.ref(),
+                worker == null ? null : worker.ref(), threshold, maxIterations, outputKey);
+    }
+
     @Override
     public String name() {
         return "aiGate";
@@ -59,7 +71,7 @@ public final class AiGateStep implements WorkflowStep {
     private java.util.List<WorkflowEvent> run(WorkflowContext ctx) {
         java.util.List<WorkflowEvent> events = new java.util.ArrayList<>();
         String instruction = call(agent, gatekeeper, INSTRUCTION_PROMPT);
-        String feedback = "（首轮，暂无反馈）";
+        String feedback = "（无）";
         String result = "";
         for (int i = 1; i <= maxIterations; i++) {
             result = call(agent, worker, WORKER_PROMPT.formatted(instruction, feedback));
@@ -97,6 +109,6 @@ public final class AiGateStep implements WorkflowStep {
     }
 
     private String call(Agent a, String model, String prompt) {
-        return a.chat(prompt).using(model).write();
+        return a.chat(prompt).using(model).noTools().write();
     }
 }

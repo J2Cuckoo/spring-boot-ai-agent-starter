@@ -25,8 +25,7 @@ public class HumanizeInterceptor implements Interceptor {
     private static final Logger log = LoggerFactory.getLogger(HumanizeInterceptor.class);
 
     private static final String PROMPT = """
-            把下面的文本改写为自然的人类口吻：去掉模板化的句式与空洞的修饰，\
-            保留全部事实信息与要点，语气可自然随意一些。直接输出改写结果，不要任何解释。""";
+            改写为自然的人类口吻：去掉模板化句式与空洞修饰，保留全部事实与要点。只输出改写结果。""";
 
     protected final boolean enabled;
     protected final String gateModel;     // provider:model，开启时必填
@@ -100,8 +99,8 @@ public class HumanizeInterceptor implements Interceptor {
                 });
     }
 
-    /** 去 AI 味处理（默认走门禁模型改写，可覆盖以替换处理逻辑）。 */
+    /** 去 AI 味处理（默认走门禁模型改写，可覆盖以替换处理逻辑）；内部改写不加载工具。 */
     protected String humanize(String content, InterceptorContext ctx) {
-        return ctx.agent().chat(PROMPT + "\n\n" + content).using(gateModel).write();
+        return ctx.agent().chat(PROMPT + "\n\n" + content).using(gateModel).noTools().write();
     }
 }

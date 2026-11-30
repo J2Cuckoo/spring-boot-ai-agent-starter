@@ -3,11 +3,13 @@ package com.agent.contract;
 import java.util.Map;
 
 /**
- * 工具 SPI（声明式注册）：实现本接口并注册为 Spring Bean（或经 {@code Agent.registerTool(Tool)}），
- * SDK 自动收集并注册执行逻辑，无需在 {@code @PostConstruct} 里手动注册。
+ * 工具 SPI（声明式注册）。<b>推荐用注解定义工具</b>（{@link AgentTool} + {@link AgentToolParam}
+ * 标注方法，SDK 自动生成定义并注册），本接口作为适配契约保留：注解方法经
+ * {@code AnnotatedTool} 适配为本接口，也支持直接实现。
  *
- * <p>调用时用 {@code conversation.tool(tool)}（或 {@code conversation.tool(tool.spec())}）
- * 声明本次对话可用的工具，模型返回 tool_call 后 SDK 自动执行 {@link #execute(Map)} 并回填结果。</p>
+ * <p>注册后工具默认自动加载进所有模型交互（模型自行选择调用）；
+ * {@code conversation.tools("name")} 可只加载指定工具。模型返回 tool_call 后
+ * SDK 自动执行 {@link #execute(Map)} 并回填结果。</p>
  */
 public interface Tool {
 

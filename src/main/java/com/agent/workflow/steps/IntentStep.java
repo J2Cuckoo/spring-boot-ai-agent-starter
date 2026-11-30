@@ -31,13 +31,11 @@ public final class IntentStep implements WorkflowStep {
     public static final String ARGS_KEY = "intent.args";
 
     private static final String PROMPT_TEMPLATE = """
-            从下列技能中选出最匹配用户输入的一项，并为该技能生成调用参数。
-            只输出 JSON：{"skill": "技能id或空串", "args": {参数对象}}
-            无任何匹配时 skill 为空串、args 为空对象。
+            从技能清单选择匹配输入的一项并生成调用参数。
+            输出JSON：{"skill":"技能id，无匹配为空串","args":{参数对象，无匹配为空对象}}
             技能清单：
             %s
-
-            用户输入：
+            输入：
             %s""";
 
     private final Agent agent;
@@ -48,6 +46,11 @@ public final class IntentStep implements WorkflowStep {
         this.agent = agent;
         this.model = model;
         this.inputKey = inputKey;
+    }
+
+    /** 模型用 {@link com.agent.model.ModelRef} 指定（null 用默认模型）。 */
+    public IntentStep(Agent agent, com.agent.model.ModelRef model, String inputKey) {
+        this(agent, model == null ? null : model.ref(), inputKey);
     }
 
     @Override
@@ -64,7 +67,7 @@ public final class IntentStep implements WorkflowStep {
                     String catalog = skills.isEmpty() ? "（无已注册技能）" : skills.stream()
                             .map(s -> "- " + s.id() + "：" + s.name() + "——" + s.description())
                             .collect(Collectors.joining("\n"));
-                    var conversation = agent.chat(PROMPT_TEMPLATE.formatted(catalog, userInput));
+                    var conversation = agent.chat(PROMPT_TEMPLATE.formatted(catalog, userInput)).noTools();
                     if (model != null && !model.isBlank()) {
                         conversation.using(model);
                     }

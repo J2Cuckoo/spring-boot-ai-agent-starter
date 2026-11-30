@@ -46,6 +46,10 @@ public final class Agent implements AutoCloseable {
     private final ResilienceManager resilience;
     private final ToolExecutor toolExecutor;
     private final InterceptorChain pipeline;
+    /** 工具定义注册表：名称 → 定义（供对话默认自动加载）。 */
+    private final java.util.Map<String, com.agent.contract.ToolSpec> toolSpecs = new java.util.LinkedHashMap<>();
+    /** 延迟工具源（Spring Bean 顺序解耦）：首次对话时解析注册。 */
+    private final List<java.util.function.Supplier<List<Tool>>> toolSources = new ArrayList<>();
     /** 执行器按 ProviderType 实例级缓存：避免每请求分配（生命周期随 Agent，不跨 Agent 共享）。 */
     private final java.util.concurrent.ConcurrentHashMap<com.agent.model.ProviderType, AbstractModelExecutor> executors =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -95,14 +99,38 @@ public final class Agent implements AutoCloseable {
         return chat(prompt).write(fileRef);
     }
 
-    /** 注册工具处理函数（工具闭环自动执行）。 */
+    /** 注册工具处理函数（无定义说明，不参与默认自动加载）。 */
     public void registerTool(String name, Function<ToolCall, String> handler) {
         toolExecutor.register(name, handler);
     }
 
-    /** 声明式注册工具：直接传入 {@link Tool} 实现，内部转为执行逻辑。 */
+    /**
+     * 声明式注册工具：传入 {@link Tool} 实现（推荐用注解定义后经
+     * {@link Builder#tools(Object...)} / {@link Builder#toolSource(java.util.function.Supplier)}
+     * 注册），定义与执行逻辑同时登记，供对话默认自动加载。
+     */
     public void registerTool(Tool tool) {
-        registerTool(tool.name(), call -> tool.execute(call.arguments()));
+        if (toolSpecs.containsKey(tool.name())) {
+            log.warn("工具重复注册，后者覆盖: {}", tool.name());
+        }
+        toolExecutor.register(tool.name(), call -> tool.execute(call.arguments()));
+        toolSpecs.put(tool.name(), tool.spec());
+    }
+
+    /** 注册延迟工具源：Bean 初始化顺序不确定时（Spring 自动装配）由首次对话统一解析。 */
+    public void registerToolSource(java.util.function.Supplier<List<Tool>> source) {
+        toolSources.add(source);
+    }
+
+    /** 全部已注册工具定义（含延迟源解析结果），供对话默认自动加载。 */
+    public List<com.agent.contract.ToolSpec> toolSpecs() {
+        synchronized (toolSources) {
+            if (!toolSources.isEmpty()) {
+                toolSources.forEach(s -> s.get().forEach(this::registerTool));
+                toolSources.clear();
+            }
+        }
+        return List.copyOf(toolSpecs.values());
     }
 
     public ToolExecutor tools() {
@@ -225,6 +253,7 @@ public final class Agent implements AutoCloseable {
 
         private final AgentConfig.Builder cb = AgentConfig.builder();
         private final java.util.List<Tool> tools = new ArrayList<>();
+        private final java.util.List<java.util.function.Supplier<List<Tool>>> toolSources = new ArrayList<>();
 
         public Builder registerProvider(Provider provider) {
             cb.registerProvider(provider);
@@ -296,15 +325,33 @@ public final class Agent implements AutoCloseable {
             return this;
         }
 
-        /** 声明式注册工具（纯 Java 场景），Spring 场景下由自动装配收集 {@code Tool} Bean 更便捷。 */
+        /** 声明式注册工具：{@code Tool} 实现或经 {@link #tools(Object...)} 注册注解工具。 */
         public Builder tool(Tool tool) {
             tools.add(tool);
+            return this;
+        }
+
+        /**
+         * 注解工具注册（推荐）：扫描对象中带 {@code @AgentTool} 的 public 方法，
+         * 每个方法成为一个工具（含功能描述与出入参说明）。
+         */
+        public Builder tools(Object... annotatedBeans) {
+            for (Object bean : annotatedBeans) {
+                tools.addAll(com.agent.tool.ToolAnnotations.scan(bean));
+            }
+            return this;
+        }
+
+        /** 延迟工具源（Spring 场景解耦 Bean 初始化顺序），首次对话时解析注册。 */
+        public Builder toolSource(java.util.function.Supplier<List<Tool>> source) {
+            toolSources.add(source);
             return this;
         }
 
         public Agent build() {
             Agent agent = new Agent(cb.build());
             tools.forEach(agent::registerTool);
+            toolSources.forEach(agent::registerToolSource);
             return agent;
         }
     }

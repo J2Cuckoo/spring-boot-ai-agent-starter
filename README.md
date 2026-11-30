@@ -33,27 +33,15 @@
 <dependency>
     <groupId>io.github.j2cuckoo</groupId>
     <artifactId>spring-boot-ai-agent-starter</artifactId>
-    <version>2.3.0</version>
+    <version>2.4.2</version>
 </dependency>
 ```
 
 Gradle：
 
 ```groovy
-implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.3.0'
+implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.2'
 ```
-
-以下依赖随之上自动传递，宿主无需添加：
-
-| 传递依赖 | 用途 |
-| --- | --- |
-| `io.netty:netty-all` | 传输层 |
-| `com.fasterxml.jackson.core:jackson-{databind,core,annotations}` | JSON |
-| `io.projectreactor:reactor-core`、`org.reactivestreams:reactive-streams` | 响应式 API |
-| `org.bouncycastle:bcprov-jdk18on` | 国密 SM3 文件摘要 |
-| `org.slf4j:slf4j-api` | 日志门面 |
-| `org.springframework.boot:spring-boot-autoconfigure` | 自动装配，版本由宿主 BOM 管理 |
-
 ### 1.3 可选依赖
 
 记忆和 RAG 两个能力依赖按需引入，SDK 内标记为 optional：
@@ -151,7 +139,7 @@ Skill 内部加载提示词模板（skill.md / systemTemplate + variable）
 输出结果（write / write(Class) / write(AgentFileRef) / stream().subscribe(...).write()）
 ```
 
-单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中可用 `intent` 节点把意图解析与技能匹配显式编排为独立步骤。
+单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中可用 `intent` 节点把意图解析与技能匹配显式编排为独立步骤，`autopilot` 节点则把整条链路循环全自动执行（解析 → 匹配加载 → 并行调度 → 汇总推进，见 4.x 工作流）。
 
 ## 3. 输出方式
 
@@ -222,7 +210,9 @@ agent.chat("讲故事")
 | `.system(String)` | 静态系统提示词 |
 | `.systemTemplate(String)` 配合 `.variable(k, v)` / `.variables(Map)` | 模板提示词，支持 `{var}` 占位符 |
 | `.temperature(double)`、`.maxTokens(int)` | 覆盖模型默认参数 |
-| `.tool(Tool)`、`.tool(ToolSpec)` | 声明本次可用工具 |
+| `.tool(Tool)`、`.tool(ToolSpec)` | 声明本次可用工具（追加） |
+| `.tools(String...)` | 只加载指定已注册工具（未注册名报错） |
+| `.noTools()` | 本次交互禁用工具 |
 | `.using("provider:model")`、`.using(ModelRef)` | 切换模型 |
 | `.rag()`、`.rag(Consumer)` | 本次调用的 RAG 参数，见 4.4 |
 | `.memory()`、`.memory(Consumer)` | 本次调用的记忆参数，见 4.4 |
@@ -345,42 +335,44 @@ RAG 的查询、检索、过滤、组装四个环节都可以通过继承 `RagIn
 
 ### 4.5 工具
 
-实现 `Tool` 接口并注册为 Spring Bean，SDK 自动收集执行逻辑，模型发起 tool_call 时自动执行并回填，最多 8 轮：
+**推荐用注解定义工具**（无需实现接口）：`@AgentTool` 标注方法声明工具（功能描述 + 输出说明），每个参数用 `@AgentToolParam` 标注（参数说明 + 是否必填）。Spring 下把工具类注册为 Bean 即自动收集；非 Spring 下经 `Agent.builder().tools(...)` 注册。
 
 ```java
-import com.agent.contract.Tool;
+import com.agent.contract.AgentTool;
+import com.agent.contract.AgentToolParam;
 import org.springframework.stereotype.Component;
-import java.util.List;
-import java.util.Map;
 
 @Component
-public class CalculatorTool implements Tool {
+public class WeatherService {
 
-    @Override public String name() { return "calculator"; }
-    @Override public String description() { return "计算四则运算表达式"; }
-
-    @Override public Map<String, Object> parameters() {
-        return Map.of(
-            "type", "object",
-            "properties", Map.of("expression", Map.of("type", "string")),
-            "required", List.of("expression"));
-    }
-
-    @Override public String execute(Map<String, Object> arguments) {
-        return eval((String) arguments.get("expression"));
+    @AgentTool(name = "weather",                     // 缺省用方法名
+            description = "查询城市实时天气",           // 工具功能描述
+            result = "返回JSON：{city,temperature,condition}")   // 出参说明
+    public WeatherInfo query(
+            @AgentToolParam(description = "城市名，如：北京") String city,       // 入参说明
+            @AgentToolParam(name = "days", description = "预报天数",
+                    required = false) Integer days) {
+        ...
     }
 }
 ```
 
-```java
-@Autowired CalculatorTool calculatorTool;
+工具加载规则：**任何模型交互默认自动加载全部注册工具，由模型自行选择调用**；指定工具时只加载指定项。
 
-String result = agent.chat("帮我算 (1+2)*3")
-        .tool(calculatorTool)
-        .write();
+```java
+String result = agent.chat("北京今天天气怎么样").write();                  // 默认：自动加载全部工具
+String only = agent.chat("北京天气如何").tools("weather").write();          // 指定：只加载 weather（未注册名直接报错）
+String none = agent.chat("闲聊").noTools().write();                        // 本次交互禁用工具
 ```
 
-非 Spring 场景用 `Agent.builder().tool(...)` 或 `agent.registerTool(tool)`。`parameters()` 里声明了 `required` 和 `properties.type` 时会做参数校验。
+规则细节：
+
+- 每个参数**必须**标注 `@AgentToolParam`（缺入参说明时注册失败，启动即报错）；
+- 参数名取 `@AgentToolParam.name()`，缺省用反射参数名——宿主需以 `-parameters` 编译，否则必须显式指定 `name`；
+- `@AgentTool.result`（出参说明）与功能描述一并提供给模型，用于解读返回结果；
+- 返回值回填：`String` 原样、其余 JSON 序列化、`void` 固定“执行成功”；
+- 参数自动转换（数字/枚举/POJO），schema 含 `required` 与类型校验，最多 8 轮闭环；
+- 非 Spring：`Agent.builder().tools(new WeatherService())` 扫描注册；`Tool` 接口与 `agent.registerTool(tool)` 保留兼容。
 
 ### 4.6 拦截器定制
 
@@ -493,9 +485,39 @@ AgentGraph graph = new AgentGraph(agent, "qa")       // 带名构造便于诊断
 String result = graph.execute().input("question", "什么是密封接口").output();
 ```
 
-可用节点方法：`node`、`modelInference`（静态字符串 / ModelRef / 运行时函数三种模型指定）、`intent`、`skill`、`tool`、`when`、`parallel`、`sequential`、`loop`、`awaitHuman`、`aiGate`、`judgeAdversarial`、`subWorkflow`。`intent(model, 输入键)` 为意图解析节点：用 LLM 从已注册技能清单选出一项，写入 `intent.skill` 与 `intent.args`。
+可用节点方法：`node`、`modelInference`（静态字符串 / ModelRef / 运行时函数三种模型指定）、`intent`（字符串 / ModelRef）、`autopilot`（字符串 / ModelRef）、`skill`、`tool`、`when`、`parallel`、`sequential`、`loop`、`awaitHuman`、`aiGate`（字符串 / ModelRef）、`judgeAdversarial`（字符串 / ModelRef）、`subWorkflow`。
 
-七类模式：
+`intent(model, 输入键)` 为意图解析节点：用 LLM 从已注册技能清单选出一项，写入 `intent.skill` 与 `intent.args`，后续用 `.skill(...)` 手动加载执行。需要"解析后自动执行、自动推进"的全自动编排用 `autopilot`：
+
+```java
+AgentGraph graph = new AgentGraph(agent)
+        .start("question")
+        .autopilot(ModelRef.of("siliconflow", "XingChenAGI/Xing4.0-29B"),
+                "question", "answer",
+                List.of("拿到 3 家竞品定价数据",           // 完成标准由宿主给出，
+                        "给出定价建议"))                    // 全部核验满足才算完成
+        .end("answer");
+
+String result = graph.execute().input("question", "调研竞品并给出定价建议").output();
+```
+
+`autopilot` 为自主任务编排节点（模型支持字符串 / `ModelRef`），输入可以是用户原始输入，也可以是上游 `modelInference` 等节点返回的内容。**完成与否由代码判定，模型无权声明主任务完成**，判定依据按优先级：
+
+1. **宿主谓词** `autopilot(model, in, out, Predicate<WorkflowContext>)`：每轮执行后求值，为真即完成，纯代码判定；
+2. **宿主完成标准清单** `autopilot(model, in, out, List<String> criteria)`：子任务结果逐条核验，全部满足即完成；核验仅判定单条证据是否满足单条标准，无整体裁量；
+3. **均未提供**：首轮把主任务解析为可核验的标准清单（写入 `autopilot.criteria` 可审计），此后同 2。
+
+执行循环：
+
+1. **拆解**——每轮依据未满足标准拆出下一批子任务（自动匹配技能 id 与参数）；
+2. **调度**——无依赖的子任务**全部并行异步执行**（技能调用与模型推理均卸载 SDK IO 线程池），只有真实前后依赖才在依赖屏障处同步等待；依赖成环时逐个同步兜底；
+3. **核验推进**——本轮新证据逐条核验，标准满足 `a/b`；未满足标准回灌下一轮，直至全部满足；达到轮数上限（默认 8 轮，防失控）或连续两轮无子任务时输出未完成报告，如实标注未满足项。
+
+上下文产物：最终核验报告写入输出键；`autopilot.results` 各子任务结果；`autopilot.result.<子任务id>` 单条结果（谓词可实时读取）；`autopilot.completed` 是否完成；`autopilot.criteria` 生效的标准清单。可用 `StreamingWorkflowOrchestrator` 订阅 `Iteration` 事件观察每个子任务与每轮进度。
+
+提示词约束：SDK 内置提示词（编排计划、标准核验、意图解析、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词中的子任务结果片段按 1000 字符截断防 token 失控。
+
+八类模式：
 
 ```java
 graph.sequential(stepA, stepB, stepC);
@@ -505,6 +527,7 @@ graph.loop(ctx -> ctx.current("i") < 3, body, 10);
 graph.awaitHuman("是否发布？", publish, rollback);
 graph.aiGate("openai:strong", "anthropic:sonnet", 0.85, 5);
 graph.judgeAdversarial("openai:strong", "openai:fast", "ollama:local", 6);
+graph.autopilot("openai:strong", "question", "answer");   // 意图驱动的自主编排
 ```
 
 嵌套引用另一个工作流，多个工作流状态完全隔离（子图获得全新上下文，只交换声明的一对输入输出）：
@@ -757,7 +780,7 @@ spring:
 - 输出链一律以 `.write` 结尾；默认阻塞，`.stream().subscribe(...).write()` 为流式。
 - 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 可用 `intent` 节点显式编排。
 - 线程模型全局统一：网络 IO 全程在 Netty EventLoop（纯非阻塞，SSE 帧零拷贝切分、背压由 request(n) 驱动）；协议 JSON 解析与事件组装、记忆 Redis 读写、RAG 检索、工具执行、模型阻塞等待全部在 SDK 专属 `SdkSchedulers` IO 线程池（与宿主线程池完全隔离，不使用虚拟线程）。三层互不占用：网络线程不会被业务解析占满，业务也不阻塞在网络上。可用系统属性 `agent.io.threads`、`agent.io.queue` 调整。
-- 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `Tool`。
+- 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `@AgentTool` 注解（`Tool` 接口保留兼容）。
 - 并发设计上没有全局锁（非阻塞 DNS、无锁限流、独立 IO 线程池等），单进程支撑超大连接数仍需水平扩展，细节见 [doc/performance-tuning.md](./doc/performance-tuning.md)。
 
 ## 9. 深入阅读

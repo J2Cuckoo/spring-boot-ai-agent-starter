@@ -146,9 +146,22 @@ public final class AgentGraph {
         return node(new AiGateStep(agent, gatekeeperModel, workerModel, threshold, maxIterations, null));
     }
 
+    /** AI 门禁节点：模型用 {@link com.agent.model.ModelRef} 指定。 */
+    public AgentGraph aiGate(com.agent.model.ModelRef gatekeeper, com.agent.model.ModelRef worker,
+                             double threshold, int maxIterations) {
+        return node(new AiGateStep(agent, gatekeeper, worker, threshold, maxIterations, null));
+    }
+
     /** 裁判对抗节点。 */
     public AgentGraph judgeAdversarial(String judgeModel, String sideAModel, String sideBModel, int maxIterations) {
         return node(new JudgeAdversarialStep(agent, judgeModel, sideAModel, sideBModel, maxIterations, null));
+    }
+
+    /** 裁判对抗节点：模型用 {@link com.agent.model.ModelRef} 指定。 */
+    public AgentGraph judgeAdversarial(com.agent.model.ModelRef judge,
+                                       com.agent.model.ModelRef sideA, com.agent.model.ModelRef sideB,
+                                       int maxIterations) {
+        return node(new JudgeAdversarialStep(agent, judge, sideA, sideB, maxIterations, null));
     }
 
     /** 工具执行节点。 */
@@ -170,6 +183,52 @@ public final class AgentGraph {
      */
     public AgentGraph intent(String model, String inputKey) {
         return node(new IntentStep(agent, model, inputKey));
+    }
+
+    /** 意图解析节点：模型用 {@link com.agent.model.ModelRef} 指定。 */
+    public AgentGraph intent(com.agent.model.ModelRef model, String inputKey) {
+        return node(new IntentStep(agent, model, inputKey));
+    }
+
+    /**
+     * 自主任务编排节点：内置「拆解 → 执行 → 核验 → 推进」循环。模型只拆解与执行子任务
+     * （自动匹配/加载技能），<b>完成与否由代码按完成标准判定，模型无权声明主任务完成</b>；
+     * 未显式提供标准时首轮把主任务解析为可核验的标准清单（{@code autopilot.criteria} 可审计）。
+     * 无依赖子任务全部并行异步执行，有真实依赖的在依赖屏障处同步等待，依赖成环逐个同步兜底；
+     * 每批完成结果回灌推进下一轮，直至标准全部核验满足，输出确定性核验报告。
+     * 默认最多 {@value com.agent.workflow.steps.AutopilotStep#DEFAULT_MAX_ROUNDS} 轮（防失控）。
+     */
+    public AgentGraph autopilot(String model, String inputKey, String outputKey) {
+        return node(new com.agent.workflow.steps.AutopilotStep(agent, model, inputKey, outputKey));
+    }
+
+    /** 自主任务编排节点：模型用 {@link com.agent.model.ModelRef} 指定。 */
+    public AgentGraph autopilot(com.agent.model.ModelRef model, String inputKey, String outputKey) {
+        return node(new com.agent.workflow.steps.AutopilotStep(agent, model, inputKey, outputKey));
+    }
+
+    /** 自主任务编排节点：完成标准由宿主显式提供，逐条核验、全部满足即完成（模型无裁量权）。 */
+    public AgentGraph autopilot(String model, String inputKey, String outputKey,
+                                List<String> criteria) {
+        return node(new com.agent.workflow.steps.AutopilotStep(agent, model, inputKey, outputKey, criteria));
+    }
+
+    /** 自主任务编排节点：完成标准 + {@link com.agent.model.ModelRef} 模型。 */
+    public AgentGraph autopilot(com.agent.model.ModelRef model, String inputKey, String outputKey,
+                                List<String> criteria) {
+        return node(new com.agent.workflow.steps.AutopilotStep(agent, model, inputKey, outputKey, criteria));
+    }
+
+    /** 自主任务编排节点：完成条件由宿主谓词纯代码判定（无核验调用），为真即完成。 */
+    public AgentGraph autopilot(String model, String inputKey, String outputKey,
+                                Predicate<WorkflowContext> completion) {
+        return node(new com.agent.workflow.steps.AutopilotStep(agent, model, inputKey, outputKey, completion));
+    }
+
+    /** 自主任务编排节点：完成谓词 + {@link com.agent.model.ModelRef} 模型。 */
+    public AgentGraph autopilot(com.agent.model.ModelRef model, String inputKey, String outputKey,
+                                Predicate<WorkflowContext> completion) {
+        return node(new com.agent.workflow.steps.AutopilotStep(agent, model, inputKey, outputKey, completion));
     }
 
     /**
