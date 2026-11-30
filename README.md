@@ -212,7 +212,6 @@ agent.chat("讲故事")
 | `.temperature(double)`、`.maxTokens(int)` | 覆盖模型默认参数 |
 | `.tool(Tool)`、`.tool(ToolSpec)` | 声明本次可用工具（追加） |
 | `.tools(String...)` | 只加载指定已注册工具（未注册名报错） |
-| `.noTools()` | 本次交互禁用工具 |
 | `.using("provider:model")`、`.using(ModelRef)` | 切换模型 |
 | `.rag()`、`.rag(Consumer)` | 本次调用的 RAG 参数，见 4.4 |
 | `.memory()`、`.memory(Consumer)` | 本次调用的记忆参数，见 4.4 |
@@ -357,12 +356,11 @@ public class WeatherService {
 }
 ```
 
-工具加载规则：**任何模型交互默认自动加载全部注册工具，由模型自行选择调用**；指定工具时只加载指定项。
+工具加载规则：**任何模型交互默认自动加载全部注册工具，由模型自行选择调用**；指定工具时只加载指定项。此规则覆盖一切模型调用路径——普通对话、工作流流转节点、AI 门禁、裁判对抗、自主编排、记忆整理、JSON 纠偏等内部模型调用同样自动加载工具与技能。
 
 ```java
 String result = agent.chat("北京今天天气怎么样").write();                  // 默认：自动加载全部工具
 String only = agent.chat("北京天气如何").tools("weather").write();          // 指定：只加载 weather（未注册名直接报错）
-String none = agent.chat("闲聊").noTools().write();                        // 本次交互禁用工具
 ```
 
 规则细节：
@@ -453,7 +451,7 @@ ragStore.index("doc-1", "要检索的文档内容……");
 
 ### 4.9 技能
 
-skill.md 由宿主提供，SDK 不内置。放在 `skills.paths` 配置的文件或目录里，或放到宿主 `resources/skills/*.skill.md` 自动发现。`include-registry` 默认 true，会把已注册技能（宿主 @Bean 或 SPI 注册）的清单一并注入。
+skill.md 由宿主提供，SDK 不内置。放在 `skills.paths` 配置的文件或目录里，或放到宿主 `resources/skills/*.skill.md` 自动发现。`include-registry` 默认 true，会把已注册技能（宿主 @Bean 或 SPI 注册）的清单一并注入。非 Spring 环境（Builder）配置 `.skillManager(...)` 时同样自动注入已注册技能清单。
 
 ### 4.10 工作流定义与执行分离（AgentGraph）
 
@@ -474,34 +472,28 @@ String result = graph.execute().input("什么是密封接口").output();
 **主控制链路模型**：内容沿链路流转——`start()` 装载用户输入，`.node(...)` 流程节点把当前内容交给节点对应的 agent（`agent.chat(内容)`），agent 返回的内容继续随链路下抛，`end()` 收口输出最终内容。`node` 可指定节点 key（图内唯一，重复报错；缺省自动分配不重复的 `node-N`）与执行 agent（缺省用图默认 agent）。
 
 ```java
-GraphNode hi = GraphNode.of("hi");                       // 流程节点：key + agent（agent 缺省用默认）
+GraphNode hi = GraphNode.of("hi");                       // 分支用预定义流程节点（key + agent，agent 缺省用默认）
 GraphNode lo = GraphNode.of("lo");
-GraphNode zh = GraphNode.of("zh", agent2);               // 指定执行 agent
-GraphNode polish = GraphNode.of("polish");
-GraphNode publish = GraphNode.of("publish");
-GraphNode rollback = GraphNode.of("rollback");
 
 AgentGraph graph = new AgentGraph(agent)
         .start()                                                 // 固定节点：入口（装载用户输入）
         .node("search")                                          // 流程节点：自定义 key，默认 agent
-        .node("summary", agent2)                                  // 流程节点：指定执行 agent
-        .node(GraphNode.condition(c -> c.when(ctx -> score(ctx) > 60)   // 条件意图
-                .then(hi).otherwise(lo)))
-        .node(GraphNode.parallel(p -> p.branch(en).branch(zh)))   // 并行意图
-        .node(GraphNode.loop(l -> l.whileCtx(ctx -> ctx.current("round") < 3)  // 循环意图
-                .body(polish)))
-        .node(GraphNode.human(h -> h.prompt("是否发布？")          // 人工干预意图
-                .approve(publish).reject(rollback)))
+        .node("summary", agent2)                                 // 流程节点：指定执行 agent
+        .condition(c -> c.when(ctx -> score(ctx) > 60)           // 条件意图：与 node 同级，直接写在链上
+                .then(hi).otherwise("summary"))                   // 分支：节点实例 或 主链已声明的 key
+        .parallel(p -> p.branch(hi).branch(lo))                   // 并行意图
+        .loop(l -> l.whileCtx(ctx -> ctx.current("round") < 3)   // 循环意图
+                .body(hi))
+        .human(h -> h.prompt("是否发布？")                         // 人工干预意图
+                .approve(hi).reject(lo))
         .end();                                                  // 固定节点：出口（收口输出最终内容）
 ```
 
-**意图节点即流程节点**：意图经 `GraphNode.condition(...)` 等工厂生成，接受与返回的都是流程节点（分支传流程节点；生成的意图节点本身也是流程节点，可进主链、可被引用、同一节点多处复用）：
+**意图节点包含流程节点**：七类意图与 `.node(...)` 同级，直接作为链上编排方法声明（`graph.condition(...)` / `parallel` / `loop` / `human` / `autopilot` / `aiGate` / `judgeAdversarial`）。意图内部的分支、循环体、并行臂都是流程节点——可传预定义 `GraphNode` 实例（同一实例多处引用复用同一绑定），也可按 key 引用主链已声明节点（字符串引用，复用同一绑定，不新建节点、不重复占 key；先声明后引用、先引用后声明均可，`end` 收口时解析）：
 
 ```java
 GraphNode refine = GraphNode.of("refine", agent2);
-GraphNode skip = GraphNode.of("skip");
-GraphNode gated = GraphNode.condition(c -> c.when(ctx -> need(ctx)).then(refine).otherwise(skip));
-graph.node(gated);
+graph.condition(c -> c.when(ctx -> need(ctx)).then(refine).otherwise("summary"));   // 实例 + key 引用混用
 ```
 
 **输出规范与 Agent 单次调用完全一致**（四种终结方式互斥）：
@@ -516,19 +508,19 @@ graph.execute().input("问题")
 
 定义契约：必须以 `.start()` 开始、`.end()` 结尾（键名默认 `question` / `answer`，可传参自定义），中间随意编排；未 start 不能 end、未 end 不能 execute、end 后不能再改定义、执行缺输入抛异常。
 
-**编排方法**：主链上只有 `.node(...)` 一种编排动作——固定节点 `start()` / `end()`，其余一切（流程节点与意图节点）都是 `GraphNode` 工厂产物：
+**编排方法**：固定节点 `start()` / `end()`；链上编排动作与 `node` 同级——流程节点 `node(...)`，七类意图 `condition(...)` / `parallel(...)` / `loop(...)` / `human(...)` / `autopilot(...)` / `aiGate(...)` / `judgeAdversarial(...)`：
 
 - `.node()` / `.node(key)` / `.node(agent)` / `.node(key, agent)` — 直接以 key 与 agent 声明流程节点
-- `GraphNode.of(key, agent)` — 预定义流程节点（多处引用复用绑定）
-- `GraphNode.condition / parallel / loop / human / autopilot / aiGate / judgeAdversarial` — 七类意图节点（接受与返回都是流程节点）
+- `.node(GraphNode)` — 引用预定义流程节点（多处引用复用绑定）
+- 七类意图直接写在链上；意图分支（then / otherwise / branch / body / approve / reject）传 `GraphNode` 实例或主链已声明节点的 key（字符串）
 
 门禁与裁判意图（括号内声明模型，支持字符串 / `ModelRef`）：
 
 ```java
-graph.node(GraphNode.aiGate(g -> g.gatekeeper("openai:strong").worker("anthropic:sonnet")
-        .threshold(0.85).maxIterations(5)));          // 门禁模型判定，未达标按反馈改进重试
-graph.node(GraphNode.judgeAdversarial(j -> j.judge("openai:strong")
-        .sideA("openai:fast").sideB("ollama:local").maxIterations(6)));   // 裁判对比收敛
+graph.aiGate(g -> g.gatekeeper("openai:strong").worker("anthropic:sonnet")
+        .threshold(0.85).maxIterations(5));            // 门禁模型判定，未达标按反馈改进重试
+graph.judgeAdversarial(j -> j.judge("openai:strong")
+        .sideA("openai:fast").sideB("ollama:local").maxIterations(6));   // 裁判对比收敛
 ```
 
 自主编排意图 `autopilot`（意图驱动的全自动执行：解析 → 匹配加载技能 → 子任务并行调度 → 核验推进，输入可以是用户原始输入，也可以是上游节点返回的内容）：
@@ -536,10 +528,10 @@ graph.node(GraphNode.judgeAdversarial(j -> j.judge("openai:strong")
 ```java
 AgentGraph graph = new AgentGraph(agent)
         .start()
-        .node(GraphNode.autopilot(a -> a
+        .autopilot(a -> a
                 .model(ModelRef.of("siliconflow", "XingChenAGI/Xing4.0-29B"))
                 .input("question")
-                .output("answer")))
+                .output("answer"))
         .end();
 
 String result = graph.execute().input("调研竞品并给出定价建议").output();
@@ -557,16 +549,16 @@ String result = graph.execute().input("调研竞品并给出定价建议").outpu
 
 提示词约束：SDK 内置提示词（编排计划、标准核验、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词中的子任务结果片段按 1000 字符截断防 token 失控。
 
-七类意图模式总览：
+七类意图模式总览（分支传流程节点实例或主链已声明节点的 key）：
 
 ```java
-GraphNode.condition(c -> c.when(条件).then(节点).otherwise(节点));       // 条件
-GraphNode.parallel(p -> p.branch(节点).branch(节点));                    // 并行
-GraphNode.loop(l -> l.whileCtx(条件).body(节点).maxIterations(10));      // 循环
-GraphNode.human(h -> h.prompt("是否发布？").approve(节点).reject(节点));   // 人工干预
-GraphNode.aiGate(g -> g.gatekeeper(模型).worker(模型).threshold(0.85));  // AI 门禁
-GraphNode.judgeAdversarial(j -> j.judge(模型).sideA(模型).sideB(模型));   // 裁判对抗
-GraphNode.autopilot(a -> a.model(模型).input(键).output(键));             // 自主编排
+graph.condition(c -> c.when(条件).then(节点或key).otherwise(节点或key));        // 条件
+graph.parallel(p -> p.branch(节点或key).branch(节点或key));                     // 并行
+graph.loop(l -> l.whileCtx(条件).body(节点或key).maxIterations(10));           // 循环
+graph.human(h -> h.prompt("是否发布？").approve(节点或key).reject(节点或key));  // 人工干预
+graph.aiGate(g -> g.gatekeeper(模型).worker(模型).threshold(0.85));            // AI 门禁
+graph.judgeAdversarial(j -> j.judge(模型).sideA(模型).sideB(模型));            // 裁判对抗
+graph.autopilot(a -> a.model(模型).input(键).output(键));                      // 自主编排
 ```
 
 

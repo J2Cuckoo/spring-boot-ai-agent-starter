@@ -447,12 +447,12 @@ public final class AutopilotStep implements WorkflowStep {
                 : s.substring(0, EVIDENCE_MAX_CHARS) + "…";
     }
 
-    /** 模型调用：可注入（测试），生产走 Agent 完整链路（记忆、拦截器同样生效）；内部编排不加载工具。 */
+    /** 模型调用：可注入（测试），生产走 Agent 完整链路（工具、技能、记忆、拦截器全部生效）。 */
     private String callModel(String prompt) {
         if (modelCall != null) {
             return modelCall.apply(prompt);
         }
-        var conversation = agent.chat(prompt).noTools();
+        var conversation = agent.chat(prompt);
         if (model != null && !model.isBlank()) {
             conversation.using(model);
         }

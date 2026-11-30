@@ -119,10 +119,10 @@ class AgentGraphNewModelTest {
     void conditionIntentRoutesToMatchedBranch() {
         AgentGraph graph = new AgentGraph(agent)
                 .start("score")
-                .node(GraphNode.condition(c -> c
+                .condition(c -> c
                         .when(ctx -> (int) ctx.get("score") >= 60)
                         .then(echo("pass", "通过"))
-                        .otherwise(echo("fail", "补考"))))
+                        .otherwise(echo("fail", "补考")))
                 .end();   // 输出 = 链路流转内容（命中分支的处理结果）
 
         String passOut = graph.execute().input("score", 80).output();
@@ -132,12 +132,59 @@ class AgentGraphNewModelTest {
     }
 
     @Test
+    void conditionIntentBranchMayReferenceDeclaredKey() {
+        // 分支按 key 引用主链已声明节点（先声明后引用）：引用复用同一绑定，不新建节点
+        AgentGraph graph = new AgentGraph(agent)
+                .start("score")
+                .node(echo("pass", "通过"))
+                .node(echo("fail", "补考"))
+                .condition(c -> c
+                        .when(ctx -> (int) ctx.get("score") >= 60)
+                        .then("pass").otherwise("fail"))
+                .end();
+
+        String passOut = graph.execute().input("score", 80).output();
+        String failOut = graph.execute().input("score", 30).output();
+        assertThat(passOut).isEqualTo("通过");
+        assertThat(failOut).isEqualTo("补考");
+    }
+
+    @Test
+    void conditionIntentBranchMayReferenceKeyDeclaredLater() {
+        // 前向引用：end() 收口时统一解析，分支引用的节点声明在意图之后也能绑定
+        AgentGraph graph = new AgentGraph(agent)
+                .start("score")
+                .condition(c -> c
+                        .when(ctx -> (int) ctx.get("score") >= 60)
+                        .then("bonus")                       // 前向引用
+                        .otherwise(echo("mark", "低分")))
+                .node(echo("bonus", "奖励"))
+                .end();
+
+        WorkflowContext lowCtx = graph.runContext(Map.of("score", 30));
+        assertThat(lowCtx.get("output.mark")).isEqualTo("低分");   // 未命中 then，走 otherwise
+        String highOut = graph.execute().input("score", 80).output();
+        assertThat(highOut).isEqualTo("奖励");
+    }
+
+    @Test
+    void branchKeyMustBeDeclared() {
+        // 引用的 key 未在图内声明：end() 收口时报错
+        assertThatThrownBy(() -> new AgentGraph(agent)
+                .start("score")
+                .condition(c -> c.when(ctx -> true).then("ghost"))
+                .end())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("未声明");
+    }
+
+    @Test
     void conditionIntentWithoutOtherwiseKeepsFlowUnchanged() {
         AgentGraph graph = new AgentGraph(agent)
                 .start("score")
-                .node(GraphNode.condition(c -> c
+                .condition(c -> c
                         .when(ctx -> (int) ctx.get("score") < 0)
-                        .then(echo("never", "不可能"))))
+                        .then(echo("never", "不可能")))
                 .end();
         Object out = graph.execute().input("score", 50).output();
         assertThat(out).isEqualTo(50);   // 缺省 otherwise：流转内容保持输入原样
@@ -147,9 +194,9 @@ class AgentGraphNewModelTest {
     void parallelIntentAggregatesFlow() {
         AgentGraph graph = new AgentGraph(agent)
                 .start("q")
-                .node(GraphNode.parallel(p -> p
+                .parallel(p -> p
                         .branch(echo("first", "甲"))
-                        .branch(echo("second", "乙"))))
+                        .branch(echo("second", "乙")))
                 .end();
 
         Object out = graph.execute().input("q", "x").output();
@@ -160,10 +207,23 @@ class AgentGraphNewModelTest {
     }
 
     @Test
+    void parallelIntentAcceptsNodeAndKeyBranches() {
+        // 并行分支混用：节点实例 + 已声明 key 引用（按声明顺序汇聚）
+        AgentGraph graph = new AgentGraph(agent)
+                .start("q")
+                .node(echo("zh", "乙"))
+                .parallel(p -> p.branch(echo("en", "甲")).branch("zh"))
+                .end();
+
+        Object out = graph.execute().input("q", "x").output();
+        assertThat(out).isEqualTo(List.of("甲", "乙"));
+    }
+
+    @Test
     void loopIntentRunsBodyUntilConditionBreaks() {
         AgentGraph graph = new AgentGraph(agent)
                 .start("q")
-                .node(GraphNode.loop(l -> l
+                .loop(l -> l
                         .whileCtx(ctx -> ctx.current("round") < 3)
                         .body(GraphNode.step("tick", new WorkflowStep() {
                             @Override
@@ -178,7 +238,7 @@ class AgentGraphNewModelTest {
                                 ctx.flow("第" + ctx.current("round") + "轮");
                                 return reactor.core.publisher.Flux.empty();
                             }
-                        }))))
+                        })))
                 .end();
 
         String loopOut = graph.execute().input("q", "x").output();
@@ -188,7 +248,7 @@ class AgentGraphNewModelTest {
     @Test
     void humanIntentDefinitionValidated() {
         assertThatThrownBy(() -> new AgentGraph(agent)
-                .start("q").node(GraphNode.human(h -> h.prompt("确认？").approve(echo("ok", "y")))).end("out"))
+                .start("q").human(h -> h.prompt("确认？").approve(echo("ok", "y"))).end("out"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("缺少驳回分支");
     }
@@ -196,17 +256,21 @@ class AgentGraphNewModelTest {
     @Test
     void intentDefinitionValidatedPrecisely() {
         assertThatThrownBy(() -> new AgentGraph(agent)
-                .start("q").node(GraphNode.condition(c -> c.then(echo("t", "x")))).end("out"))
+                .start("q").condition(c -> c.then(echo("t", "x"))).end("out"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("缺少条件");
         assertThatThrownBy(() -> new AgentGraph(agent)
-                .start("q").node(GraphNode.autopilot(a -> a.output("out"))).end("out"))
+                .start("q").autopilot(a -> a.output("out")).end("out"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("缺少输入键");
         assertThatThrownBy(() -> new AgentGraph(agent)
-                .start("q").node(GraphNode.parallel(p -> p)).end("out"))
+                .start("q").parallel(p -> p).end("out"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("至少需要一个分支");
+        assertThatThrownBy(() -> new AgentGraph(agent)
+                .start("q").condition(c -> c.when(ctx -> true).then("  ")).end("out"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("节点 key 不能为空");
     }
 
     @Test
@@ -214,10 +278,10 @@ class AgentGraphNewModelTest {
         // 仅定义（不执行，避免真实模型调用），验证意图节点可接入主链路
         AgentGraph graph = new AgentGraph(agent)
                 .start("q")
-                .node(GraphNode.aiGate(g -> g.gatekeeper("openai:strong").worker("openai:fast")
-                        .threshold(0.9).maxIterations(3)))
-                .node(GraphNode.judgeAdversarial(j -> j.judge("openai:strong")
-                        .sideA("openai:fast").sideB("ollama:local").maxIterations(4)))
+                .aiGate(g -> g.gatekeeper("openai:strong").worker("openai:fast")
+                        .threshold(0.9).maxIterations(3))
+                .judgeAdversarial(j -> j.judge("openai:strong")
+                        .sideA("openai:fast").sideB("ollama:local").maxIterations(4))
                 .end("output.aiGate-1");
         assertThat(graph.execute()).isNotNull();
     }

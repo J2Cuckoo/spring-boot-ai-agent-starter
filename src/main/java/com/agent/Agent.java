@@ -19,6 +19,8 @@ import com.agent.pipeline.InterceptorChain;
 import com.agent.pipeline.InterceptorContext;
 import com.agent.pipeline.impl.MemoryInterceptor;
 import com.agent.pipeline.impl.RagInterceptor;
+import com.agent.pipeline.impl.SkillInjectInterceptor;
+import com.agent.skill.SkillManager;
 import com.agent.pool.ChatEventPool;
 import com.agent.pool.PooledTokenEvent;
 import com.agent.rag.RagStore;
@@ -72,6 +74,14 @@ public final class Agent implements AutoCloseable {
         RagStore rag = config.ragStore();
         if (rag != null && interceptors.stream().noneMatch(i -> i instanceof RagInterceptor)) {
             interceptors.add(new RagInterceptor(rag, config.ragTopK()));
+        }
+        // 技能注入：Spring 装配显式提供拦截器；Builder 模式下有 SkillManager 时自动补齐已注册技能清单
+        SkillManager skills = config.skillManager();
+        if (skills != null && interceptors.stream().noneMatch(i -> i instanceof SkillInjectInterceptor)) {
+            String registry = skills.all().stream()
+                    .map(s -> "## " + s.name() + "（" + s.id() + "）\n" + s.description())
+                    .collect(java.util.stream.Collectors.joining("\n\n"));
+            interceptors.add(new SkillInjectInterceptor(registry.isBlank() ? List.of() : List.of(registry)));
         }
         this.pipeline = new InterceptorChain(interceptors);
     }
@@ -135,6 +145,11 @@ public final class Agent implements AutoCloseable {
 
     public ToolExecutor tools() {
         return toolExecutor;
+    }
+
+    /** 内部：拦截器链（测试诊断用）。 */
+    InterceptorChain pipeline() {
+        return pipeline;
     }
 
     public ResilienceManager resilience() {

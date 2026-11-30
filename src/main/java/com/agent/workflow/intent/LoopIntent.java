@@ -9,12 +9,12 @@ import java.util.function.Predicate;
 
 /**
  * 循环意图节点：条件成立时反复执行 body 节点，直至条件不成立或达到轮数上限。
- * 循环体直接传流程节点（{@link GraphNode}）。
+ * 循环体传流程节点（{@link GraphNode}）或图内已声明节点的 key（字符串引用）。
  *
  * <pre>{@code
  * graph.loop(l -> l
  *         .whileCtx(ctx -> ctx.current("round") < 3)
- *         .body(polishNode));
+ *         .body(polishNode));         // 或 .body("polish")（主链已声明节点的 key）
  * }</pre>
  */
 public final class LoopIntent implements IntentSpec {
@@ -24,7 +24,7 @@ public final class LoopIntent implements IntentSpec {
 
     private String key;
     private Predicate<WorkflowContext> condition;
-    private GraphNode bodyNode;
+    private Object bodyBranch;      // GraphNode 或已声明节点 key（String）
     private int maxIterations = DEFAULT_MAX_ITERATIONS;
 
     /** 自定义节点 key（缺省自动分配 loop-N）。 */
@@ -39,9 +39,15 @@ public final class LoopIntent implements IntentSpec {
         return this;
     }
 
-    /** 循环体节点（必填）。 */
+    /** 循环体（必填）：传流程节点。 */
     public LoopIntent body(GraphNode node) {
-        this.bodyNode = node;
+        this.bodyBranch = node;
+        return this;
+    }
+
+    /** 循环体（必填）：传图内已声明节点的 key。 */
+    public LoopIntent body(String nodeKey) {
+        this.bodyBranch = Intents.branchKey(nodeKey, "body");
         return this;
     }
 
@@ -56,10 +62,11 @@ public final class LoopIntent implements IntentSpec {
         if (condition == null) {
             throw new IllegalArgumentException("循环意图节点 " + resolvedKey + " 缺少条件（.whileCtx(...)）");
         }
-        if (bodyNode == null) {
+        WorkflowStep bodyStep = Intents.bindRef(bodyBranch, binder);
+        if (bodyStep == null) {
             throw new IllegalArgumentException("循环意图节点 " + resolvedKey + " 缺少循环体（.body(...)）");
         }
-        return new LoopStep(condition, binder.bind(bodyNode), Math.max(1, maxIterations));
+        return new LoopStep(condition, bodyStep, Math.max(1, maxIterations));
     }
 
     @Override

@@ -34,7 +34,7 @@ public final class Conversation {
     private Integer maxTokens;
     private String using;
     private final List<ToolSpec> tools = new ArrayList<>();
-    /** 显式声明过工具（tools/tool/noTools）后不再自动注入全部注册工具。 */
+    /** 显式声明过工具（tool/tools）后不再自动注入全部注册工具。 */
     private boolean explicitTools;
     private boolean terminated;
     private boolean streamMode;
@@ -126,14 +126,6 @@ public final class Conversation {
         }
         tools.clear();
         tools.addAll(selected);
-        explicitTools = true;
-        return this;
-    }
-
-    /** 显式禁用本次对话的工具加载（SDK 内部调用使用；宿主一般无需调用）。 */
-    public Conversation noTools() {
-        requireActive();
-        tools.clear();
         explicitTools = true;
         return this;
     }

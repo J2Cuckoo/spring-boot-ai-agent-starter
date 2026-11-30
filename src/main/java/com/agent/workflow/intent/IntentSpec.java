@@ -4,9 +4,10 @@ import com.agent.Agent;
 import com.agent.workflow.WorkflowStep;
 
 /**
- * 意图声明契约：意图节点接受的与返回的都是流程节点——分支经 {@link NodeBinder} 挂载为流程节点，
- * 意图自身也经 {@link com.agent.workflow.GraphNode} 工厂（如 {@code GraphNode.condition(...)}）
- * 构建为流程节点接入编排。
+ * 意图声明契约：七类意图（condition / parallel / loop / human / autopilot / aiGate /
+ * judgeAdversarial）经 {@link com.agent.workflow.AgentGraph} 的同名链上方法接入主控制
+ * 链路（与 {@code node} 同级）；意图内部分支是流程节点，经 {@link NodeBinder} 挂载——
+ * 可传预定义节点实例，也可按 key 引用图内已声明节点。
  */
 public interface IntentSpec {
 

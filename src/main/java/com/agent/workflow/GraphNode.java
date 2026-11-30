@@ -2,8 +2,6 @@ package com.agent.workflow;
 
 import com.agent.Agent;
 
-import java.util.function.Function;
-
 /**
  * 流程节点：本质是一次直接可调用的 agent——节点的行为固定为
  * 「取链路当前内容 → 交给本节点的 agent（{@code agent.chat(内容)}）→ agent 返回的内容继续随链路下抛」。
@@ -12,15 +10,16 @@ import java.util.function.Function;
  * {@code node-N}；agent 可不填，缺省用图默认 agent。节点即模板：同一实例可在多处
  * （含意图分支）引用，引用复用同一绑定，不重复占 key。</p>
  *
- * <p>意图节点也是流程节点：七类意图工厂（{@code condition} 等七类）接受与返回的都是
- * {@code GraphNode}。</p>
+ * <p>意图节点不在此声明：七类意图（{@code condition} 等）是 {@link AgentGraph} 链上的
+ * 编排方法，与 {@code node} 同级直接写在链上；意图内部分支是流程节点，可传本类预定义
+ * 实例，也可按 key 引用图内已声明节点。</p>
  *
  * <pre>{@code
  * GraphNode summary = GraphNode.of("summary", agent2);   // key + agent（agent 缺省用默认）
  * graph.start()
  *      .node("search")            // 节点一：默认 agent 处理流转内容
  *      .node(summary)             // 节点二：预定义节点（agent2 执行）
- *      .node(GraphNode.condition(c -> c.when(条件).then(hiNode).otherwise(loNode)))
+ *      .condition(c -> c.when(条件).then(hiNode).otherwise("summary"))   // 分支：实例或已声明 key
  *      .end();                    // 输出链路最终内容（记录于默认键 answer）
  * }</pre>
  */
@@ -65,51 +64,10 @@ public final class GraphNode {
         return new GraphNode(Kind.AGENT, key, agent, null, null);
     }
 
-    // ------------------------------------------------------------ 意图节点工厂（接受与返回都是流程节点）
+    // ------------------------------------------------------------ 意图节点（由 AgentGraph 链上方法构建）
 
-    /** 条件意图节点：条件成立走 then 节点，否则走 otherwise 节点（缺省跳过）。 */
-    public static GraphNode condition(
-            Function<com.agent.workflow.intent.ConditionIntent, com.agent.workflow.intent.ConditionIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.ConditionIntent()), "condition");
-    }
-
-    /** 并行意图节点：全部分支并行异步执行，完成后汇聚推进。 */
-    public static GraphNode parallel(
-            Function<com.agent.workflow.intent.ParallelIntent, com.agent.workflow.intent.ParallelIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.ParallelIntent()), "parallel");
-    }
-
-    /** 循环意图节点：条件成立反复执行 body，直至条件不成立或达到轮数上限。 */
-    public static GraphNode loop(
-            Function<com.agent.workflow.intent.LoopIntent, com.agent.workflow.intent.LoopIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.LoopIntent()), "loop");
-    }
-
-    /** 人工干预意图节点：暂停等待人工信号，批准走 approve 节点，驳回走 reject 节点。 */
-    public static GraphNode human(
-            Function<com.agent.workflow.intent.HumanIntent, com.agent.workflow.intent.HumanIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.HumanIntent()), "human");
-    }
-
-    /** 自主编排意图节点：「拆解 → 执行 → 核验 → 推进」循环（完成判定权在代码）。 */
-    public static GraphNode autopilot(
-            Function<com.agent.workflow.intent.AutopilotIntent, com.agent.workflow.intent.AutopilotIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.AutopilotIntent()), "autopilot");
-    }
-
-    /** AI 门禁意图节点：门禁模型判定执行结果，未达标按反馈改进重试。 */
-    public static GraphNode aiGate(
-            Function<com.agent.workflow.intent.AiGateIntent, com.agent.workflow.intent.AiGateIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.AiGateIntent()), "aiGate");
-    }
-
-    /** 裁判对抗意图节点：甲方乙方交替出方案，裁判对比判定，任一方达标即收敛。 */
-    public static GraphNode judgeAdversarial(
-            Function<com.agent.workflow.intent.JudgeAdversarialIntent, com.agent.workflow.intent.JudgeAdversarialIntent> spec) {
-        return intent(spec.apply(new com.agent.workflow.intent.JudgeAdversarialIntent()), "judgeAdversarial");
-    }
-
-    private static GraphNode intent(com.agent.workflow.intent.IntentSpec spec, String autoPrefix) {
+    /** 意图节点构建（AgentGraph 的 condition/parallel 等链上方法经此接入，包内可见）。 */
+    static GraphNode intent(com.agent.workflow.intent.IntentSpec spec, String autoPrefix) {
         return new GraphNode(Kind.INTENT, autoPrefix, null, null, spec);
     }
 

@@ -71,7 +71,7 @@ public final class GraphExecution {
         } catch (Exception first) {
             String schema = AgentJsonSchema.schemaInstructionFor(type);
             String retry = graph.agentRef().chat(schema + "\n将内容转为符合该结构的合法JSON。\n内容：\n" + raw)
-                    .noTools().write();
+                    .write();
             try {
                 return JacksonConfig.mapper().readValue(Conversation.stripCodeFence(retry), type);
             } catch (Exception second) {

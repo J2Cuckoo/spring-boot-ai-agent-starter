@@ -99,8 +99,8 @@ public class HumanizeInterceptor implements Interceptor {
                 });
     }
 
-    /** 去 AI 味处理（默认走门禁模型改写，可覆盖以替换处理逻辑）；内部改写不加载工具。 */
+    /** 去 AI 味处理（默认走门禁模型改写，可覆盖以替换处理逻辑）。 */
     protected String humanize(String content, InterceptorContext ctx) {
-        return ctx.agent().chat(PROMPT + "\n\n" + content).using(gateModel).noTools().write();
+        return ctx.agent().chat(PROMPT + "\n\n" + content).using(gateModel).write();
     }
 }

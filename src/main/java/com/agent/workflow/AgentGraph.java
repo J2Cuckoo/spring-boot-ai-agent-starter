@@ -1,15 +1,27 @@
 package com.agent.workflow;
 
 import com.agent.Agent;
+import com.agent.workflow.intent.AiGateIntent;
+import com.agent.workflow.intent.AutopilotIntent;
+import com.agent.workflow.intent.ConditionIntent;
+import com.agent.workflow.intent.HumanIntent;
+import com.agent.workflow.intent.JudgeAdversarialIntent;
+import com.agent.workflow.intent.LoopIntent;
+import com.agent.workflow.intent.NodeBinder;
+import com.agent.workflow.intent.ParallelIntent;
 import com.agent.workflow.steps.SequentialStep;
+import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * 主控制链路：按书写顺序对节点做编排，链式写法即执行流程。
@@ -21,28 +33,33 @@ import java.util.concurrent.atomic.AtomicInteger;
  * agent：key 图内唯一（重复报错；缺省自动分配不重复的 {@code node-N}），agent 可不填
  * （缺省用图默认 agent）。从 start 起 {@code .node().x.x.node()} 链式书写即最直白的顺序执行。</p>
  *
- * <p><b>意图节点即流程节点</b>：{@link GraphNode} 工厂 {@code condition} / {@code parallel} /
- * {@code loop} / {@code human} / {@code autopilot} / {@code aiGate} / {@code judgeAdversarial}
- * 接受并返回的都是流程节点——意图内部声明条件与分支（均为流程节点），生成的意图节点
- * 经 {@code .node(...)} 接入编排（同一实例多处引用复用同一绑定）。</p>
+ * <p><b>意图节点包含流程节点</b>：七类意图 {@code condition} / {@code parallel} / {@code loop} /
+ * {@code human} / {@code autopilot} / {@code aiGate} / {@code judgeAdversarial} 与 {@code node}
+ * 同级，直接作为链上编排方法声明（{@code graph.condition(...)}）。意图内部的分支、循环体、
+ * 并行臂都是流程节点：可传预定义 {@link GraphNode} 实例，也可按 key 引用主链已声明节点
+ * （字符串，先声明后引用、先引用后声明均可，{@code end} 收口时解析）——引用复用同一绑定，
+ * 不新建节点、不重复占 key。</p>
  *
- * <p>节点形态（{@link GraphNode} 工厂）：模型（{@code of}）、技能（{@code skill}）、
- * 工具（{@code tool}）、子图（{@code sub}）、自定义步骤（{@code step}）、意图（{@code condition}
- * 等七类）。</p>
+ * <p>节点形态（{@link GraphNode}）：模型（{@code of}）、自定义步骤（{@code step}，包内扩展用）；
+ * 意图经链上方法声明，不经 {@link GraphNode} 工厂。</p>
  *
  * <pre>{@code
+ * GraphNode hi = GraphNode.of("hi");                       // 分支用预定义节点
+ * GraphNode lo = GraphNode.of("lo");
+ *
  * AgentGraph graph = new AgentGraph(agent)
- *         .start()                                            // 固定节点：入口（输入键默认 question）
- *         .node("search")                                     // 流程节点：默认 agent 处理流转内容
- *         .node("summary", agent2)                             // 流程节点：指定执行 agent
- *         .node(GraphNode.condition(c -> c.when(ctx -> quality(ctx) > 60)
- *                 .then(hiNode).otherwise(loNode)))
- *         .node(GraphNode.parallel(p -> p.branch(enNode).branch(zhNode)))
- *         .node(GraphNode.loop(l -> l.whileCtx(ctx -> ctx.current("round") < 3).body(polishNode)))
- *         .node(GraphNode.human(h -> h.prompt("是否发布？").approve(pubNode).reject(rbNode)))
- *         .node(GraphNode.autopilot(a -> a.model("openai:fast")
- *                 .input("question").output("report")))
- *         .end("report");                                     // 固定节点：出口
+ *         .start()                                                 // 固定节点：入口（装载用户输入）
+ *         .node("search")                                          // 流程节点：自定义 key，默认 agent
+ *         .node("summary", agent2)                                 // 流程节点：指定执行 agent
+ *         .condition(c -> c.when(ctx -> quality(ctx) > 60)         // 意图节点：与 node 同级
+ *                 .then(hi).otherwise("summary"))                  // 分支：节点实例或已声明 key
+ *         .parallel(p -> p.branch("search").branch("summary"))     // 并行意图：分支按 key 引用主链节点
+ *         .loop(l -> l.whileCtx(ctx -> ctx.current("round") < 3).body(lo))   // 循环意图
+ *         .human(h -> h.prompt("是否发布？")                         // 人工干预意图
+ *                 .approve(hi).reject(lo))
+ *         .autopilot(a -> a.model("openai:fast")
+ *                 .input("question").output("report"))             // 自主编排意图
+ *         .end("report");                                          // 固定节点：出口
  *
  * String result = graph.execute().input("问题").output();
  * }</pre>
@@ -60,6 +77,10 @@ public final class AgentGraph {
     private final Set<String> usedKeys = new LinkedHashSet<>();
     /** 已挂载节点（按实例标识）：同一实例再次引用复用绑定。 */
     private final Map<GraphNode, GraphNode> attachedNodes = new IdentityHashMap<>();
+    /** 已声明 key → 绑定节点：意图分支按 key 引用时复用同一绑定。 */
+    private final Map<String, GraphNode> nodesByKey = new LinkedHashMap<>();
+    /** 前向引用的分支占位步骤：end() 收口时统一解析（引用的 key 必须已声明）。 */
+    private final List<KeyRefStep> pendingRefs = new ArrayList<>();
     private final AtomicInteger keyCounter = new AtomicInteger();
     private String inputKey;
     private String outputKey;
@@ -112,6 +133,7 @@ public final class AgentGraph {
         if (inputKey == null) {
             throw new IllegalStateException("必须先 .start() 再 .end()");
         }
+        resolvePendingRefs();   // 定义收口：前向引用的分支 key 在此解析
         this.outputKey = outputKey;
         this.ended = true;
         return this;
@@ -148,9 +170,8 @@ public final class AgentGraph {
     }
 
     /**
-     * 流程节点：引用预定义 {@link GraphNode}（模型/技能/工具/子图/自定义步骤/意图；
-     * 多处引用复用绑定）。意图节点经 {@code GraphNode.condition(...)} 等工厂生成，
-     * 接受并返回的都是流程节点。
+     * 流程节点：引用预定义 {@link GraphNode}（多处引用复用绑定）。意图不经此声明——
+     * 七类意图是 {@code condition} 等同名链上方法，与 {@code node} 同级。
      */
     public AgentGraph node(GraphNode predefined) {
         checkDefining();
@@ -158,6 +179,51 @@ public final class AgentGraph {
             throw new IllegalArgumentException("引用节点不能为空");
         }
         steps.add(attach(predefined).boundStep());
+        return this;
+    }
+
+    // ------------------------------------------------------------ 意图节点（与 node 同级，直接写在链上）
+
+    /** 条件意图节点：条件成立走 then 分支，否则走 otherwise 分支（缺省跳过）。 */
+    public AgentGraph condition(Function<ConditionIntent, ConditionIntent> spec) {
+        return intent(spec, ConditionIntent::new, "condition");
+    }
+
+    /** 并行意图节点：全部分支并行异步执行，完成后汇聚推进。 */
+    public AgentGraph parallel(Function<ParallelIntent, ParallelIntent> spec) {
+        return intent(spec, ParallelIntent::new, "parallel");
+    }
+
+    /** 循环意图节点：条件成立反复执行 body，直至条件不成立或达到轮数上限。 */
+    public AgentGraph loop(Function<LoopIntent, LoopIntent> spec) {
+        return intent(spec, LoopIntent::new, "loop");
+    }
+
+    /** 人工干预意图节点：暂停等待人工信号，批准走 approve 分支，驳回走 reject 分支。 */
+    public AgentGraph human(Function<HumanIntent, HumanIntent> spec) {
+        return intent(spec, HumanIntent::new, "human");
+    }
+
+    /** 自主编排意图节点：「拆解 → 执行 → 核验 → 推进」循环（完成判定权在代码）。 */
+    public AgentGraph autopilot(Function<AutopilotIntent, AutopilotIntent> spec) {
+        return intent(spec, AutopilotIntent::new, "autopilot");
+    }
+
+    /** AI 门禁意图节点：门禁模型判定执行结果，未达标按反馈改进重试。 */
+    public AgentGraph aiGate(Function<AiGateIntent, AiGateIntent> spec) {
+        return intent(spec, AiGateIntent::new, "aiGate");
+    }
+
+    /** 裁判对抗意图节点：甲方乙方交替出方案，裁判对比判定，任一方达标即收敛。 */
+    public AgentGraph judgeAdversarial(Function<JudgeAdversarialIntent, JudgeAdversarialIntent> spec) {
+        return intent(spec, JudgeAdversarialIntent::new, "judgeAdversarial");
+    }
+
+    /** 意图节点统一接入：构建意图声明 → 作为流程节点挂载到主链。 */
+    private <T extends com.agent.workflow.intent.IntentSpec> AgentGraph intent(
+            Function<T, T> spec, Supplier<T> create, String autoPrefix) {
+        checkDefining();
+        steps.add(attach(GraphNode.intent(spec.apply(create.get()), autoPrefix)).boundStep());
         return this;
     }
 
@@ -186,7 +252,7 @@ public final class AgentGraph {
         return new SequentialStep(steps);
     }
 
-    /** 内部：跑一次，返回输出键的值。子图节点（GraphNode.sub）经此嵌套执行。 */
+    /** 内部：跑一次，返回输出键的值。子工作流引用（SubWorkflowStep）经此嵌套执行。 */
     public Object runOnce(Map<String, Object> inputs) {
         return runContext(inputs).get(outputKey);
     }
@@ -220,7 +286,8 @@ public final class AgentGraph {
 
     /**
      * 挂载节点模板：首次挂载解析唯一 key 并绑定步骤；同一节点实例再次引用时
-     * 复用已绑定的 key 与步骤（引用不是新声明，不占用新 key）。
+     * 复用已绑定的 key 与步骤（引用不是新声明，不占用新 key）。挂载后登记
+     * key → 绑定节点，供意图分支按 key 引用。
      */
     private GraphNode attach(GraphNode node) {
         GraphNode bound = attachedNodes.get(node);
@@ -229,6 +296,7 @@ public final class AgentGraph {
         }
         bound = node.bind(registerKey(node.customKey(), node.autoPrefix()), agent, binder());
         attachedNodes.put(node, bound);
+        nodesByKey.put(bound.key(), bound);
         return bound;
     }
 
@@ -243,9 +311,65 @@ public final class AgentGraph {
         return key;
     }
 
-    /** 意图内部分支节点的挂载器。 */
-    private com.agent.workflow.intent.NodeBinder binder() {
-        return node -> attach(node).boundStep();
+    /** 意图内部分支的挂载器：节点实例挂载绑定；key 引用已声明节点，未声明的先占位待 end 收口解析。 */
+    private NodeBinder binder() {
+        return new NodeBinder() {
+            @Override
+            public WorkflowStep bind(GraphNode node) {
+                return attach(node).boundStep();
+            }
+
+            @Override
+            public WorkflowStep bind(String key) {
+                GraphNode bound = nodesByKey.get(key);
+                if (bound != null) {
+                    return bound.boundStep();
+                }
+                KeyRefStep pending = new KeyRefStep(key);
+                pendingRefs.add(pending);
+                return pending;
+            }
+        };
+    }
+
+    /** 前向引用在此收口：全部占位必须解析到已声明节点，否则定义失败。 */
+    private void resolvePendingRefs() {
+        for (KeyRefStep ref : pendingRefs) {
+            ref.resolve(nodesByKey);
+        }
+        pendingRefs.clear();
+    }
+
+    /**
+     * 分支按 key 引用的占位步骤：定义期占位，end() 收口时解析到被引用节点的绑定步骤，
+     * 执行期原样透传（与直接引用同一绑定）。
+     */
+    private static final class KeyRefStep implements WorkflowStep {
+        private final String key;
+        private WorkflowStep delegate;
+
+        private KeyRefStep(String key) {
+            this.key = key;
+        }
+
+        void resolve(Map<String, GraphNode> registry) {
+            GraphNode bound = registry.get(key);
+            if (bound == null) {
+                throw new IllegalArgumentException(
+                        "分支引用的节点 key 未声明: " + key + "（须在图内经 .node(key, ...) 声明）");
+            }
+            this.delegate = bound.boundStep();
+        }
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public Flux<WorkflowEvent> execute(WorkflowContext ctx) {
+            return delegate.execute(ctx);
+        }
     }
 
     private void checkDefining() {

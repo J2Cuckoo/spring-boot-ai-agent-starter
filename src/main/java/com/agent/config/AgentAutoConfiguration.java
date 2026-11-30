@@ -572,7 +572,7 @@ public class AgentAutoConfiguration {
                     transcripts -> holder.get().chat(
                                     "将对话整理为要点列表，每条一行：\n\n"
                                             + String.join("\n", transcripts))
-                            .noTools().write());
+                            .write());
         }
 
         @Bean

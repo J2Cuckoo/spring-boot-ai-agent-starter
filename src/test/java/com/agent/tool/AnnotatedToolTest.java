@@ -141,13 +141,12 @@ class AnnotatedToolTest {
         assertThat(specs).extracting(ToolSpec::name)
                 .containsExactlyInAnyOrder("weather", "add", "noop", "echo");
 
-        // 对话默认自动加载全部工具；指定名称时只加载指定工具；noTools 全部禁用
+        // 对话默认自动加载全部工具；指定名称时只加载指定工具
         List<ToolSpec> inRequest = agent.chat("hi").toRequest(false, false).tools();
         assertThat(inRequest).extracting(ToolSpec::name)
                 .containsExactlyInAnyOrder("weather", "add", "noop", "echo");
         assertThat(agent.chat("hi").tools("add").toRequest(false, false).tools())
                 .extracting(ToolSpec::name).containsExactly("add");
-        assertThat(agent.chat("hi").noTools().toRequest(false, false).tools()).isEmpty();
 
         // 未注册名称精确报错并给出可用列表
         assertThatThrownBy(() -> agent.chat("hi").tools("nope"))

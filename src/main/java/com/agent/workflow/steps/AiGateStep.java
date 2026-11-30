@@ -109,6 +109,6 @@ public final class AiGateStep implements WorkflowStep {
     }
 
     private String call(Agent a, String model, String prompt) {
-        return a.chat(prompt).using(model).noTools().write();
+        return a.chat(prompt).using(model).write();
     }
 }
