@@ -288,5 +288,19 @@
                 </dependency>
             </dependencies>
         </profile>
+
+        <!--
+            Spring Boot 4 兼容性验证 profile：把 BOM 切到 Boot 4.x 后编译并跑全部测试，
+            验证同一份源码在两代 Boot 下都编译、装配、测试通过。
+            用法：mvn clean test -Pspring-boot4 （或 -Dspring-boot.version=4.0.10 覆盖具体 4.x 小版本）
+            注意：发布到 Maven Central 的产物始终用默认 profile（Boot 3.2.x 基线）构建——
+            低版本编译的字节码对 3.x/4.x 宿主均向前兼容，请勿用本 profile deploy。
+        -->
+        <profile>
+            <id>spring-boot4</id>
+            <properties>
+                <spring-boot.version>4.1.3</spring-boot.version>
+            </properties>
+        </profile>
     </profiles>
 </project>

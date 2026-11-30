@@ -1,7 +1,7 @@
 # spring-boot-ai-agent-starter
 
 一款面向 Spring Boot 的多模型 Agent Starter，统一封装多厂商大模型能力，提供流式、JSON、文件等多种返回形式，内置工具调用、技能扩展、记忆管理、RAG 检索、工作流编排与容错治理。
-**使用前提**：项目需基于 JDK 17 或 21、Spring Boot 3.x；密钥、服务端点均由业务方外部配置，SDK 不硬编码任何接入信息。
+**使用前提**：项目需基于 JDK 17 或 21、Spring Boot 3.x 或 4.x；密钥、服务端点均由业务方外部配置，SDK 不硬编码任何接入信息。
 ## 目录
 
 1. [引入依赖](#1-引入依赖)
@@ -15,7 +15,18 @@
 ## 1. 引入依赖
 
 ### 1.1 环境要求
- JDK 17 及以上（17、21 均可正常使用），Spring Boot 3.x。
+ JDK 17 及以上（17、21 均可正常使用），Spring Boot 3.x / 4.x。
+
+> **双版本兼容说明**：SDK 以 Spring Boot 3.2.x 为编译基线构建（低版本编译，向上兼容 3.3 ~ 4.x），
+> 对 Boot 3/4 有差异的自动装配类（如 Redis 装配在 Boot 4 中迁移重命名）一律按类名字符串引用，
+> 同一份字节码在两代 Boot 下均可直接装配。SDK 工程内提供 `spring-boot4` 验证 profile，
+> 在 Boot 4.x BOM 下编译并跑全部测试，保证每次发版两代 Boot 均验证通过：
+>
+> ```bash
+> mvn clean test                      # 默认：Boot 3.2.x 基线（发布产物即此构建）
+> mvn clean test -Pspring-boot4       # 验证：Boot 4.1.x BOM 下编译并全量测试
+> ```
+
 ### 1.2 Maven 引入
 
 ```xml

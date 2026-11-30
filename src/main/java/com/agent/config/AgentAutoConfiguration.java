@@ -38,7 +38,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
@@ -58,7 +57,12 @@ import java.util.stream.Collectors;
  */
 @AutoConfiguration
 @EnableConfigurationProperties(AgentProperties.class)
-@AutoConfigureAfter(RedisAutoConfiguration.class)
+// 按名引用而非 class 引用：Spring Boot 4 中该自动装配类已迁移并重命名，
+// 两代 FQN 并列声明（排序器对不存在的名字自动忽略），使同一份字节码兼容 Boot 3.x 与 4.x
+@AutoConfigureAfter(name = {
+        "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration",       // Boot 3.x
+        "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration"    // Boot 4.x
+})
 public class AgentAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(AgentAutoConfiguration.class);
