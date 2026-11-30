@@ -9,7 +9,6 @@ import com.agent.workflow.WorkflowContext;
 import com.agent.workflow.WorkflowEvent;
 import org.junit.jupiter.api.Test;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -60,10 +59,10 @@ class AutopilotStepTest {
         }
     }
 
-    /** 按提示词关键词分发的脚本化模型（计划/核验/推理按内容路由），并记录全部提示词。 */
+    /** 按提示词关键词分发的脚本化模型（标准提取/计划/核验按内容路由），并记录全部提示词。 */
     private static final class ScriptedModel implements Function<String, String> {
         final List<String> prompts = new CopyOnWriteArrayList<>();
-        final Map<String, String> byKeyword = new LinkedHashMap<>();
+        final Map<String, String> byKeyword = new java.util.LinkedHashMap<>();
         String fallback = "非JSON";
 
         ScriptedModel on(String keyword, String response) {
@@ -100,13 +99,14 @@ class AutopilotStepTest {
         return Agent.builder().skillManager(manager).build();
     }
 
-    // ------------------------------------------------------------ 标准模式：完成由代码核验
-
     @Test
-    void criteriaModeCompletesOnlyWhenAllVerified() {
+    void completesOnlyWhenAllExtractedCriteriaVerified() {
         RecordingSkill s1 = new RecordingSkill("search", 20);
         RecordingSkill s2 = new RecordingSkill("translate", 20);
         ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["拿到检索结果","拿到译文"]}
+                        """)
                 .on("拆解主任务", """
                         {"subtasks":[
                           {"id":"t1-1","title":"搜索","skill":"search","args":{},"goals":[1],"dependsOn":[]},
@@ -116,35 +116,37 @@ class AutopilotStepTest {
                         {"checks":[{"goal":1,"satisfied":true},{"goal":2,"satisfied":true}]}
                         """);
         Agent agent = agentWith(s1, s2);
-        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out",
-                List.of("拿到检索结果", "拿到译文"), null, 8, model);
+        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out", 8, model);
 
         WorkflowContext ctx = new WorkflowContext();
         ctx.put("q", "主任务");
         step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
 
-        // 一轮即完成：计划 1 次、核验 1 次；报告为确定性核验结果
+        // 提取 1 次 + 计划 1 次 + 核验 1 次；报告为确定性核验结果；标准可审计
+        assertThat(model.countContaining("依据任务制定完成标准")).isEqualTo(1);
         assertThat(model.countContaining("拆解主任务")).isEqualTo(1);
         assertThat(model.countContaining("逐条判定")).isEqualTo(1);
+        assertThat(ctx.get("autopilot.criteria")).isEqualTo(List.of("拿到检索结果", "拿到译文"));
         assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
         assertThat((String) ctx.get("out"))
                 .contains("完成：标准全部满足（2/2）")
                 .contains("[✓] 1. 拿到检索结果")
                 .contains("[✓] 2. 拿到译文")
                 .contains("[t1-1] search 完成");
-        assertThat(model.prompts.get(0)).contains("1. 拿到检索结果").contains("2. 拿到译文");
     }
 
     @Test
     void modelCannotDeclareCompletionByItself() {
         // 模型自答 done=true 且不再给子任务：引擎不采纳，两轮无进展后如实报告未完成
         ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["必须拿到检索结果"]}
+                        """)
                 .on("拆解主任务", """
                         {"done":true,"subtasks":[],"summary":"我认为已完成"}
                         """);
         Agent agent = agentWith();
-        AutopilotStep step = new AutopilotStep(agent, null, "q", "out",
-                List.of("必须拿到检索结果"), null, 8, model);
+        AutopilotStep step = new AutopilotStep(agent, null, "q", "out", 8, model);
 
         WorkflowContext ctx = new WorkflowContext();
         ctx.put("q", "主任务");
@@ -161,6 +163,9 @@ class AutopilotStepTest {
     void unverifiedCriterionBlocksCompletionAndFeedsNextRound() {
         RecordingSkill skill = new RecordingSkill("search", 10);
         ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["结果必须包含三个数据源"]}
+                        """)
                 .on("拆解主任务", """
                         {"subtasks":[{"id":"t1-1","title":"搜索","skill":"search","args":{},"goals":[1],"dependsOn":[]}]}
                         """)
@@ -168,8 +173,7 @@ class AutopilotStepTest {
                         {"checks":[{"goal":1,"satisfied":false}]}
                         """);
         Agent agent = agentWith(skill);
-        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out",
-                List.of("结果必须包含三个数据源"), null, 2, model);
+        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out", 2, model);
 
         WorkflowContext ctx = new WorkflowContext();
         ctx.put("q", "主任务");
@@ -177,72 +181,20 @@ class AutopilotStepTest {
 
         // 第二轮计划携带未满足标准与第一轮结果；轮数耗尽后如实报告未完成
         assertThat(model.countContaining("拆解主任务")).isEqualTo(2);
-        assertThat(model.prompts.get(1)).contains("1. 结果必须包含三个数据源").contains("[t1-1]");
+        assertThat(model.prompts.get(2)).contains("1. 结果必须包含三个数据源").contains("[t1-1]");
         assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
         assertThat((String) ctx.get("out")).contains("达到最大轮数").contains("[✗] 1.");
         assertThat(skill.windows).hasSize(2);
     }
 
     @Test
-    void extractedCriteriaAuditableAndDriveProgression() {
-        RecordingSkill skill = new RecordingSkill("search", 10);
-        ScriptedModel model = new ScriptedModel()
-                .on("依据任务制定完成标准", """
-                        {"criteria":["标准一","标准二"]}
-                        """)
-                .on("拆解主任务", """
-                        {"subtasks":[{"id":"t1-1","title":"搜索","skill":"search","args":{},"goals":[1,2],"dependsOn":[]}]}
-                        """)
-                .on("逐条判定", """
-                        {"checks":[{"goal":1,"satisfied":true},{"goal":2,"satisfied":true}]}
-                        """);
-        Agent agent = agentWith(skill);
-        AutopilotStep step = new AutopilotStep(agent, null, "q", "out", null, null, 8, model);
-
-        WorkflowContext ctx = new WorkflowContext();
-        ctx.put("q", "主任务");
-        step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
-
-        assertThat(ctx.get("autopilot.criteria")).isEqualTo(List.of("标准一", "标准二"));
-        assertThat(model.prompts.get(1)).contains("未满足标准").contains("1. 标准一");
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
-    }
-
-    // ------------------------------------------------------------ 谓词模式：纯代码判定，无核验调用
-
-    @Test
-    void predicateModeCompletesWithoutVerificationCalls() {
-        RecordingSkill s1 = new RecordingSkill("first", 100);
-        RecordingSkill s2 = new RecordingSkill("second", 50);
-        ScriptedModel model = new ScriptedModel()
-                .on("拆解主任务", """
-                        {"subtasks":[
-                          {"id":"t1-1","title":"第一步","skill":"first","args":{},"dependsOn":[]},
-                          {"id":"t1-2","title":"第二步","skill":"second","args":{},"dependsOn":["t1-1"]}]}
-                        """);
-        Agent agent = agentWith(s1, s2);
-        // 完成谓词：两个子任务结果都出现在上下文
-        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out", null,
-                ctx -> ctx.get("autopilot.result.t1-2") != null, 8, model);
-
-        WorkflowContext ctx = new WorkflowContext();
-        ctx.put("q", "主任务");
-        step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
-
-        assertThat(model.countContaining("逐条判定")).isZero();   // 谓词模式不做核验调用
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
-        // 依赖屏障：t1-2 开始不早于 t1-1 结束
-        assertThat(s1.windows.get(0)[1]).isLessThanOrEqualTo(s2.windows.get(0)[0]);
-        assertThat((String) ctx.get("out")).contains("完成：完成条件满足");
-    }
-
-    // ------------------------------------------------------------ 并行与环依赖
-
-    @Test
     void independentSubtasksRunInParallel() {
         RecordingSkill s1 = new RecordingSkill("search", 400);
         RecordingSkill s2 = new RecordingSkill("translate", 400);
         ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["A","B"]}
+                        """)
                 .on("拆解主任务", """
                         {"subtasks":[
                           {"id":"t1-1","title":"搜索","skill":"search","args":{},"goals":[1],"dependsOn":[]},
@@ -252,8 +204,7 @@ class AutopilotStepTest {
                         {"checks":[{"goal":1,"satisfied":true},{"goal":2,"satisfied":true}]}
                         """);
         Agent agent = agentWith(s1, s2);
-        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out",
-                List.of("A", "B"), null, 8, model);
+        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out", 8, model);
 
         long begin = System.nanoTime();
         WorkflowContext ctx = new WorkflowContext();
@@ -269,27 +220,100 @@ class AutopilotStepTest {
     }
 
     @Test
-    void circularDependencyFallsBackToSerialExecution() {
-        RecordingSkill a = new RecordingSkill("skA", 30);
-        RecordingSkill b = new RecordingSkill("skB", 30);
+    void dependentSubtaskWaitsForDependency() {
+        RecordingSkill first = new RecordingSkill("first", 100);
+        RecordingSkill second = new RecordingSkill("second", 50);
         ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["两步完成"]}
+                        """)
                 .on("拆解主任务", """
                         {"subtasks":[
-                          {"id":"t1-1","title":"A","skill":"skA","args":{},"dependsOn":["t1-2"]},
-                          {"id":"t1-2","title":"B","skill":"skB","args":{},"dependsOn":["t1-1"]}]}
+                          {"id":"t1-1","title":"第一步","skill":"first","args":{},"goals":[1],"dependsOn":[]},
+                          {"id":"t1-2","title":"第二步","skill":"second","args":{},"goals":[1],"dependsOn":["t1-1"]}]}
+                        """)
+                .on("逐条判定", """
+                        {"checks":[{"goal":1,"satisfied":true}]}
                         """);
-        Agent agent = agentWith(a, b);
-        AutopilotStep step = new AutopilotStep(agent, null, "q", "out", null,
-                ctx -> ctx.get("autopilot.result.t1-1") != null && ctx.get("autopilot.result.t1-2") != null,
-                8, model);
+        Agent agent = agentWith(first, second);
+        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out", 8, model);
 
         WorkflowContext ctx = new WorkflowContext();
         ctx.put("q", "主任务");
         step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
 
-        // 环依赖不卡死：逐个同步执行兜底，谓词最终满足
+        // t1-2 的开始必须不早于 t1-1 的结束（依赖屏障同步）
+        assertThat(first.windows.get(0)[1]).isLessThanOrEqualTo(second.windows.get(0)[0]);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
+    }
+
+    @Test
+    void circularDependencyFallsBackToSerialExecution() {
+        RecordingSkill a = new RecordingSkill("skA", 30);
+        RecordingSkill b = new RecordingSkill("skB", 30);
+        ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["两步完成"]}
+                        """)
+                .on("拆解主任务", """
+                        {"subtasks":[
+                          {"id":"t1-1","title":"A","skill":"skA","args":{},"goals":[1],"dependsOn":["t1-2"]},
+                          {"id":"t1-2","title":"B","skill":"skB","args":{},"goals":[1],"dependsOn":["t1-1"]}]}
+                        """)
+                .on("逐条判定", """
+                        {"checks":[{"goal":1,"satisfied":true}]}
+                        """);
+        Agent agent = agentWith(a, b);
+        AutopilotStep step = new AutopilotStep(agent, null, "q", "out", 8, model);
+
+        WorkflowContext ctx = new WorkflowContext();
+        ctx.put("q", "主任务");
+        step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
+
+        // 环依赖不卡死：逐个同步执行兜底，核验通过后完成
         assertThat(a.windows).hasSize(1);
         assertThat(b.windows).hasSize(1);
         assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
+    }
+
+    @Test
+    void maxRoundsReachedOutputsAggregatedResults() {
+        RecordingSkill skill = new RecordingSkill("loop", 10);
+        // 每轮都要求继续，永不满足；2 轮上限后收口
+        ScriptedModel model = new ScriptedModel()
+                .on("依据任务制定完成标准", """
+                        {"criteria":["拿到结果"]}
+                        """)
+                .on("拆解主任务", """
+                        {"subtasks":[{"id":"t1","title":"再算","skill":"loop","args":{},"goals":[1],"dependsOn":[]}]}
+                        """)
+                .on("逐条判定", """
+                        {"checks":[{"goal":1,"satisfied":false}]}
+                        """);
+        Agent agent = agentWith(skill);
+        AutopilotStep step = new AutopilotStep(agent, "openai:fast", "q", "out", 2, model);
+
+        WorkflowContext ctx = new WorkflowContext();
+        ctx.put("q", "主任务");
+        step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
+
+        assertThat(model.countContaining("拆解主任务")).isEqualTo(2);
+        assertThat((String) ctx.get("out")).contains("达到最大轮数").contains("loop 完成");
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
+    }
+
+    @Test
+    void criteriaExtractionFailureEndsPrecisely() {
+        ScriptedModel model = new ScriptedModel().fallback("非JSON垃圾");
+        Agent agent = agentWith();
+        AutopilotStep step = new AutopilotStep(agent, null, "q", "out", 8, model);
+
+        WorkflowContext ctx = new WorkflowContext();
+        ctx.put("q", "主任务");
+        step.execute(ctx).collectList().block(java.time.Duration.ofSeconds(10));
+
+        // 标准解析失败：不开始编排，如实报错
+        assertThat((String) ctx.get("out")).contains("完成标准解析失败");
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
     }
 }

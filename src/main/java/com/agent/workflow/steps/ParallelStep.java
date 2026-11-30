@@ -43,6 +43,7 @@ public final class ParallelStep implements WorkflowStep {
                         outputs.add(ctx.get("parallel." + step.name()));
                     }
                     ctx.put("output.parallel", outputs);
+                    ctx.flow(outputs);   // 汇聚结果作为链路流转内容继续下抛
                     return (WorkflowEvent) new WorkflowEvent.StepCompleted(name(), outputs);
                 }));
     }

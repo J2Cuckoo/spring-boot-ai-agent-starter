@@ -452,7 +452,7 @@ public class AgentAutoConfiguration {
      * @Autowired private AgentGraph agentGraph;   // 本类专属的空白图
      *
      * AgentGraph graph = agentGraph.start("question")
-     *         .modelInference(...)
+     *         .node(ctx -> "回答：" + ctx.get("question"))
      *         .end("answer");
      * }</pre>
      */

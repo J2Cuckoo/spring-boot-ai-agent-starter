@@ -4,7 +4,7 @@ import com.agent.contract.ChatEvent;
 import reactor.core.publisher.Flux;
 
 /**
- * 流式执行引擎：把 ModelInferenceStep 透传的 ChatEvent 抽取为独立事件流，
+ * 流式执行引擎：把 AgentNodeStep 透传的 ChatEvent 抽取为独立事件流，
  * 不阻塞等待整段完成。
  */
 public final class StreamingWorkflowOrchestrator {

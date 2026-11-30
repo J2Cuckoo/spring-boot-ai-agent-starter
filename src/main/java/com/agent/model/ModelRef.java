@@ -2,7 +2,7 @@ package com.agent.model;
 
 /**
  * 模型引用配置对象：类型安全地表达 {@code provider:model}，替代硬编码字符串。
- * 供 {@code conversation.using(...)} 与工作流 {@code modelInference(...)} 直接使用。
+ * 供 {@code conversation.using(...)} 与工作流意图节点（如 {@code autopilot}、{@code aiGate}）直接使用。
  */
 public record ModelRef(String provider, String model) {
 

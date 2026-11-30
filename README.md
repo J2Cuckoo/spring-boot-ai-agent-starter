@@ -124,7 +124,7 @@ SDK 的所有入口（`chat` 单次调用与 AgentGraph 工作流）都遵循同
 ```
 用户输入
   ↓
-系统解析意图（AgentGraph 用 intent 节点显式化；单次调用由拦截器链隐式处理）
+系统解析意图（AgentGraph 用 autopilot 意图节点自动解析并执行；单次调用由拦截器链隐式处理）
   ↓
 匹配 / 加载 Skill（SkillManager，宿主 @Bean 或 SPI 注册）
   ↓
@@ -139,7 +139,7 @@ Skill 内部加载提示词模板（skill.md / systemTemplate + variable）
 输出结果（write / write(Class) / write(AgentFileRef) / stream().subscribe(...).write()）
 ```
 
-单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中可用 `intent` 节点把意图解析与技能匹配显式编排为独立步骤，`autopilot` 节点则把整条链路循环全自动执行（解析 → 匹配加载 → 并行调度 → 汇总推进，见 4.x 工作流）。
+单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中 `autopilot` 意图节点把整条链路循环全自动执行（解析 → 匹配加载 → 并行调度 → 核验推进，见 4.10 工作流）。
 
 ## 3. 输出方式
 
@@ -463,88 +463,113 @@ Spring 环境下直接注入使用（prototype Bean，每个注入点获得独�
 @Autowired
 private AgentGraph agentGraph;          // 本类专属的空白图
 
-AgentGraph graph = agentGraph.start("question")
-        .modelInference("answer", ctx -> "回答：" + ctx.get("question"), "openai:fast", "answer")
-        .end("answer");
-String result = graph.execute().input("question", "什么是密封接口").output();
+AgentGraph graph = agentGraph.start()                // 输入键默认 question
+        .node()                                      // 流程节点：默认 agent 处理流转内容
+        .end();                                      // 输出键默认 answer
+String result = graph.execute().input("什么是密封接口").output();
 ```
 
 多个 Agent Bean 时遵循 Spring 规则：有 `@Primary` 的 Agent 被绑定；多个且无主 Bean 时启动报错并提示——要么给某个 Agent 加 `@Primary`，要么放弃注入改为手动构造 `new AgentGraph(指定的Agent)`（非 Spring 环境同样用此构造）。
 
-定义契约：必须以 `.start(输入键)` 开始、`.end(输出键)` 结尾，中间随意编排；未 start 不能 end、未 end 不能 execute、end 后不能再改定义、执行缺输入抛异常。
+**主控制链路模型**：内容沿链路流转——`start()` 装载用户输入，`.node(...)` 流程节点把当前内容交给节点对应的 agent（`agent.chat(内容)`），agent 返回的内容继续随链路下抛，`end()` 收口输出最终内容。`node` 可指定节点 key（图内唯一，重复报错；缺省自动分配不重复的 `node-N`）与执行 agent（缺省用图默认 agent）。
 
 ```java
-AgentGraph graph = new AgentGraph(agent, "qa")       // 带名构造便于诊断
-        .start("question")
-        .intent("openai:fast", "question")            // 意图解析：从技能清单匹配 Skill
-        .modelInference("answer",
-                ctx -> "回答：" + ctx.get("question"),
-                "openai:fast", "answer")
-        .end("answer");
+GraphNode hi = GraphNode.of("hi");                       // 流程节点：key + agent（agent 缺省用默认）
+GraphNode lo = GraphNode.of("lo");
+GraphNode zh = GraphNode.of("zh", agent2);               // 指定执行 agent
+GraphNode polish = GraphNode.of("polish");
+GraphNode publish = GraphNode.of("publish");
+GraphNode rollback = GraphNode.of("rollback");
 
-String result = graph.execute().input("question", "什么是密封接口").output();
+AgentGraph graph = new AgentGraph(agent)
+        .start()                                                 // 固定节点：入口（装载用户输入）
+        .node("search")                                          // 流程节点：自定义 key，默认 agent
+        .node("summary", agent2)                                  // 流程节点：指定执行 agent
+        .node(GraphNode.condition(c -> c.when(ctx -> score(ctx) > 60)   // 条件意图
+                .then(hi).otherwise(lo)))
+        .node(GraphNode.parallel(p -> p.branch(en).branch(zh)))   // 并行意图
+        .node(GraphNode.loop(l -> l.whileCtx(ctx -> ctx.current("round") < 3)  // 循环意图
+                .body(polish)))
+        .node(GraphNode.human(h -> h.prompt("是否发布？")          // 人工干预意图
+                .approve(publish).reject(rollback)))
+        .end();                                                  // 固定节点：出口（收口输出最终内容）
 ```
 
-可用节点方法：`node`、`modelInference`（静态字符串 / ModelRef / 运行时函数三种模型指定）、`intent`（字符串 / ModelRef）、`autopilot`（字符串 / ModelRef）、`skill`、`tool`、`when`、`parallel`、`sequential`、`loop`、`awaitHuman`、`aiGate`（字符串 / ModelRef）、`judgeAdversarial`（字符串 / ModelRef）、`subWorkflow`。
+**意图节点即流程节点**：意图经 `GraphNode.condition(...)` 等工厂生成，接受与返回的都是流程节点（分支传流程节点；生成的意图节点本身也是流程节点，可进主链、可被引用、同一节点多处复用）：
 
-`intent(model, 输入键)` 为意图解析节点：用 LLM 从已注册技能清单选出一项，写入 `intent.skill` 与 `intent.args`，后续用 `.skill(...)` 手动加载执行。需要"解析后自动执行、自动推进"的全自动编排用 `autopilot`：
+```java
+GraphNode refine = GraphNode.of("refine", agent2);
+GraphNode skip = GraphNode.of("skip");
+GraphNode gated = GraphNode.condition(c -> c.when(ctx -> need(ctx)).then(refine).otherwise(skip));
+graph.node(gated);
+```
+
+**输出规范与 Agent 单次调用完全一致**（四种终结方式互斥）：
+
+```java
+graph.execute().input("问题").output();                                // 字符串
+graph.execute().input("问题").output(Report.class);                    // JSON（解析失败自动纠偏一次）
+graph.execute().input("问题").output(AgentFileRef.of(".", "r.json"));  // 响应信封写文件
+graph.execute().input("问题")
+        .stream().subscribe(e -> handle(e)).output();                  // 流式事件，阻塞至消费完毕
+```
+
+定义契约：必须以 `.start()` 开始、`.end()` 结尾（键名默认 `question` / `answer`，可传参自定义），中间随意编排；未 start 不能 end、未 end 不能 execute、end 后不能再改定义、执行缺输入抛异常。
+
+**编排方法**：主链上只有 `.node(...)` 一种编排动作——固定节点 `start()` / `end()`，其余一切（流程节点与意图节点）都是 `GraphNode` 工厂产物：
+
+- `.node()` / `.node(key)` / `.node(agent)` / `.node(key, agent)` — 直接以 key 与 agent 声明流程节点
+- `GraphNode.of(key, agent)` — 预定义流程节点（多处引用复用绑定）
+- `GraphNode.condition / parallel / loop / human / autopilot / aiGate / judgeAdversarial` — 七类意图节点（接受与返回都是流程节点）
+
+门禁与裁判意图（括号内声明模型，支持字符串 / `ModelRef`）：
+
+```java
+graph.node(GraphNode.aiGate(g -> g.gatekeeper("openai:strong").worker("anthropic:sonnet")
+        .threshold(0.85).maxIterations(5)));          // 门禁模型判定，未达标按反馈改进重试
+graph.node(GraphNode.judgeAdversarial(j -> j.judge("openai:strong")
+        .sideA("openai:fast").sideB("ollama:local").maxIterations(6)));   // 裁判对比收敛
+```
+
+自主编排意图 `autopilot`（意图驱动的全自动执行：解析 → 匹配加载技能 → 子任务并行调度 → 核验推进，输入可以是用户原始输入，也可以是上游节点返回的内容）：
 
 ```java
 AgentGraph graph = new AgentGraph(agent)
-        .start("question")
-        .autopilot(ModelRef.of("siliconflow", "XingChenAGI/Xing4.0-29B"),
-                "question", "answer",
-                List.of("拿到 3 家竞品定价数据",           // 完成标准由宿主给出，
-                        "给出定价建议"))                    // 全部核验满足才算完成
-        .end("answer");
+        .start()
+        .node(GraphNode.autopilot(a -> a
+                .model(ModelRef.of("siliconflow", "XingChenAGI/Xing4.0-29B"))
+                .input("question")
+                .output("answer")))
+        .end();
 
-String result = graph.execute().input("question", "调研竞品并给出定价建议").output();
+String result = graph.execute().input("调研竞品并给出定价建议").output();
 ```
 
-`autopilot` 为自主任务编排节点（模型支持字符串 / `ModelRef`），输入可以是用户原始输入，也可以是上游 `modelInference` 等节点返回的内容。**完成与否由代码判定，模型无权声明主任务完成**，判定依据按优先级：
-
-1. **宿主谓词** `autopilot(model, in, out, Predicate<WorkflowContext>)`：每轮执行后求值，为真即完成，纯代码判定；
-2. **宿主完成标准清单** `autopilot(model, in, out, List<String> criteria)`：子任务结果逐条核验，全部满足即完成；核验仅判定单条证据是否满足单条标准，无整体裁量；
-3. **均未提供**：首轮把主任务解析为可核验的标准清单（写入 `autopilot.criteria` 可审计），此后同 2。
+`autopilot` **完成与否由代码判定，模型无权声明主任务完成**：首轮把主任务解析为可核验的标准清单（写入 `autopilot.criteria` 可审计），此后子任务结果逐条核验，全部满足即完成；核验仅判定单条证据是否满足单条标准，无整体裁量。
 
 执行循环：
 
 1. **拆解**——每轮依据未满足标准拆出下一批子任务（自动匹配技能 id 与参数）；
 2. **调度**——无依赖的子任务**全部并行异步执行**（技能调用与模型推理均卸载 SDK IO 线程池），只有真实前后依赖才在依赖屏障处同步等待；依赖成环时逐个同步兜底；
-3. **核验推进**——本轮新证据逐条核验，标准满足 `a/b`；未满足标准回灌下一轮，直至全部满足；达到轮数上限（默认 8 轮，防失控）或连续两轮无子任务时输出未完成报告，如实标注未满足项。
+3. **核验推进**——本轮新证据逐条核验，标准满足 `a/b`；未满足标准回灌下一轮，直至全部满足；达到轮数上限（`.maxRounds(n)`，默认 8 轮防失控）或连续两轮无子任务时输出未完成报告，如实标注未满足项。
 
-上下文产物：最终核验报告写入输出键；`autopilot.results` 各子任务结果；`autopilot.result.<子任务id>` 单条结果（谓词可实时读取）；`autopilot.completed` 是否完成；`autopilot.criteria` 生效的标准清单。可用 `StreamingWorkflowOrchestrator` 订阅 `Iteration` 事件观察每个子任务与每轮进度。
+上下文产物：最终核验报告写入输出键；`autopilot.results` 各子任务结果；`autopilot.result.<子任务id>` 单条结果；`autopilot.completed` 是否完成；`autopilot.criteria` 生效的标准清单。可用流式终结 `stream().subscribe(...)` 订阅 `Iteration` 事件观察每个子任务与每轮进度。
 
-提示词约束：SDK 内置提示词（编排计划、标准核验、意图解析、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词中的子任务结果片段按 1000 字符截断防 token 失控。
+提示词约束：SDK 内置提示词（编排计划、标准核验、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词中的子任务结果片段按 1000 字符截断防 token 失控。
 
-八类模式：
-
-```java
-graph.sequential(stepA, stepB, stepC);
-graph.when(ctx -> (int) ctx.get("score") >= 60, pass, retry);
-graph.parallel(stepA, stepB, stepC);
-graph.loop(ctx -> ctx.current("i") < 3, body, 10);
-graph.awaitHuman("是否发布？", publish, rollback);
-graph.aiGate("openai:strong", "anthropic:sonnet", 0.85, 5);
-graph.judgeAdversarial("openai:strong", "openai:fast", "ollama:local", 6);
-graph.autopilot("openai:strong", "question", "answer");   // 意图驱动的自主编排
-```
-
-嵌套引用另一个工作流，多个工作流状态完全隔离（子图获得全新上下文，只交换声明的一对输入输出）：
+七类意图模式总览：
 
 ```java
-AgentGraph sub = new AgentGraph(agent, "sub")
-        .start("subIn")
-        .modelInference("subOut", ctx -> "处理：" + ctx.get("subIn"), "openai:fast", "subOut")
-        .end("subOut");
-
-AgentGraph main = new AgentGraph(agent, "main")
-        .start("q")
-        .subWorkflow(sub, "q", "subResult")
-        .end("subResult");
-
-Object out = main.execute().input("q", "输入").output();
+GraphNode.condition(c -> c.when(条件).then(节点).otherwise(节点));       // 条件
+GraphNode.parallel(p -> p.branch(节点).branch(节点));                    // 并行
+GraphNode.loop(l -> l.whileCtx(条件).body(节点).maxIterations(10));      // 循环
+GraphNode.human(h -> h.prompt("是否发布？").approve(节点).reject(节点));   // 人工干预
+GraphNode.aiGate(g -> g.gatekeeper(模型).worker(模型).threshold(0.85));  // AI 门禁
+GraphNode.judgeAdversarial(j -> j.judge(模型).sideA(模型).sideB(模型));   // 裁判对抗
+GraphNode.autopilot(a -> a.model(模型).input(键).output(键));             // 自主编排
 ```
+
+
 
 工作流内的模型调用走完整 Agent 链路，记忆、RAG、技能拦截器同样生效。详见 [doc/workflow-orchestration.md](./doc/workflow-orchestration.md)。
 
@@ -778,7 +803,7 @@ spring:
 - 命名沿用 `Agent` 体系，包根 `com.agent`。
 - SDK 不内置 Key 和端点，配置全部来自宿主；所有 Bean 带 `@ConditionalOnMissingBean`，可覆盖。
 - 输出链一律以 `.write` 结尾；默认阻塞，`.stream().subscribe(...).write()` 为流式。
-- 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 可用 `intent` 节点显式编排。
+- 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 用 `autopilot` 意图节点自动编排执行。
 - 线程模型全局统一：网络 IO 全程在 Netty EventLoop（纯非阻塞，SSE 帧零拷贝切分、背压由 request(n) 驱动）；协议 JSON 解析与事件组装、记忆 Redis 读写、RAG 检索、工具执行、模型阻塞等待全部在 SDK 专属 `SdkSchedulers` IO 线程池（与宿主线程池完全隔离，不使用虚拟线程）。三层互不占用：网络线程不会被业务解析占满，业务也不阻塞在网络上。可用系统属性 `agent.io.threads`、`agent.io.queue` 调整。
 - 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `@AgentTool` 注解（`Tool` 接口保留兼容）。
 - 并发设计上没有全局锁（非阻塞 DNS、无锁限流、独立 IO 线程池等），单进程支撑超大连接数仍需水平扩展，细节见 [doc/performance-tuning.md](./doc/performance-tuning.md)。
@@ -791,7 +816,7 @@ spring:
 | [doc/architecture.md](./doc/architecture.md) | 分层与依赖方向 |
 | [doc/design-revision.md](./doc/design-revision.md) | 架构决策记录 |
 | [doc/module-index.md](./doc/module-index.md) | 模块、包、类索引 |
-| [doc/workflow-orchestration.md](./doc/workflow-orchestration.md) | 工作流七类模式 |
+| [doc/workflow-orchestration.md](./doc/workflow-orchestration.md) | 工作流主控制链路与七类意图模式 |
 | [doc/performance-tuning.md](./doc/performance-tuning.md) | 调优与并发治理 |
 | [doc/sdk-packaging-release.md](./doc/sdk-packaging-release.md) | 打包与发布 |
 | [doc/design-patterns.md](./doc/design-patterns.md) | 设计模式与对应类 |

@@ -24,21 +24,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
  * 自主任务编排节点：「拆解 → 执行 → 核验 → 推进」循环。
  * <p><b>推进判定权在代码，不在模型</b>：模型只负责拆解与执行子任务，无权声明主任务完成。
- * 完成判定按优先级：</p>
- * <ol>
- *   <li>宿主谓词 {@code Predicate<WorkflowContext>}：每轮执行后求值，为真即完成（纯代码判定）；</li>
- *   <li>宿主完成标准清单：逐条核验，全部满足即完成（核验只判定单条证据是否满足单条标准，
- *       无整体裁量权）；</li>
- *   <li>两者均未提供：首轮把主任务解析为可核验的标准清单（一次性，写入
- *       {@code autopilot.criteria} 可审计），此后同 2。</li>
- * </ol>
+ * 首轮把主任务解析为可核验的标准清单（一次性，写入 {@code autopilot.criteria} 可审计），
+ * 此后逐条核验，全部满足即完成（核验只判定单条证据是否满足单条标准，无整体裁量权）。</p>
  * <p>子任务调度：无依赖的子任务全部并行异步执行（技能调用与模型推理均卸载 IO 线程池），
  * 有真实前后依赖的在依赖屏障处同步等待，依赖成环时逐个同步执行兜底。每批子任务全部完成后
  * 结果回灌进入下一轮，直至完成判定为真、或达到轮数/无进展上限，输出确定性核验报告。</p>
@@ -82,20 +75,6 @@ public final class AutopilotStep implements WorkflowStep {
             主任务：
             %s""";
 
-    private static final String PLAN_PROMPT_NO_GOALS = """
-            拆解主任务为子任务。
-            输出JSON：{"subtasks":[{"id":"t<轮>-<序>","title":"动作","skill":"技能id或空串","args":{},"dependsOn":["须先完成的id"]}]}
-            规则：
-            - skill：技能清单中匹配项的id；无匹配填空串，由模型执行该子任务。
-            - dependsOn：仅填必须先完成的子任务id；可并行留空数组。
-            - 子任务数≤%d。
-            技能清单：
-            %s
-            已完成子任务：
-            %s
-            主任务：
-            %s""";
-
     private static final String VERIFY_PROMPT = """
             逐条判定标准是否被证据满足。仅依据证据判定；证据不足判false。
             输出JSON：{"checks":[{"goal":标准序号,"satisfied":true或false}]}
@@ -113,72 +92,32 @@ public final class AutopilotStep implements WorkflowStep {
     private final String model;                            // provider:model，null 用默认模型
     private final String inputKey;
     private final String outputKey;
-    private final List<String> hostCriteria;               // 宿主提供的完成标准（可空）
-    private final Predicate<WorkflowContext> completion;   // 宿主完成谓词（可空，最高优先级）
     private final int maxRounds;
     /** 模型调用钩子：生产走 Agent 完整链路；测试注入脚本化响应。 */
     private final Function<String, String> modelCall;
 
-    // ------------------------------------------------------------ 构造（标准与谓词互斥，谓词优先）
+    // ------------------------------------------------------------ 构造
 
     public AutopilotStep(Agent agent, String model, String inputKey, String outputKey) {
-        this(agent, model, inputKey, outputKey, null, null, DEFAULT_MAX_ROUNDS, null);
+        this(agent, model, inputKey, outputKey, DEFAULT_MAX_ROUNDS, null);
     }
 
     public AutopilotStep(Agent agent, ModelRef model, String inputKey, String outputKey) {
         this(agent, model == null ? null : model.ref(), inputKey, outputKey);
     }
 
-    /** 完成标准由宿主显式提供：逐条核验，全部满足即完成。 */
-    public AutopilotStep(Agent agent, String model, String inputKey, String outputKey,
-                         List<String> criteria) {
-        this(agent, model, inputKey, outputKey, criteria, null, DEFAULT_MAX_ROUNDS, null);
-    }
-
-    public AutopilotStep(Agent agent, ModelRef model, String inputKey, String outputKey,
-                         List<String> criteria) {
-        this(agent, model == null ? null : model.ref(), inputKey, outputKey, criteria);
-    }
-
-    /** 完成条件由宿主谓词判定（纯代码，无核验调用）。 */
-    public AutopilotStep(Agent agent, String model, String inputKey, String outputKey,
-                         Predicate<WorkflowContext> completion) {
-        this(agent, model, inputKey, outputKey, null, completion, DEFAULT_MAX_ROUNDS, null);
-    }
-
-    public AutopilotStep(Agent agent, ModelRef model, String inputKey, String outputKey,
-                         Predicate<WorkflowContext> completion) {
-        this(agent, model == null ? null : model.ref(), inputKey, outputKey, completion);
-    }
-
-    /** 全参构造。 */
-    public AutopilotStep(Agent agent, String model, String inputKey, String outputKey,
-                         List<String> criteria, Predicate<WorkflowContext> completion, int maxRounds) {
-        this(agent, model, inputKey, outputKey, criteria, completion, maxRounds, null);
+    public AutopilotStep(Agent agent, String model, String inputKey, String outputKey, int maxRounds) {
+        this(agent, model, inputKey, outputKey, maxRounds, null);
     }
 
     AutopilotStep(Agent agent, String model, String inputKey, String outputKey,
-                  List<String> criteria, Predicate<WorkflowContext> completion,
                   int maxRounds, Function<String, String> modelCall) {
         this.agent = agent;
         this.model = model;
         this.inputKey = inputKey;
         this.outputKey = outputKey;
-        this.hostCriteria = sanitizeCriteria(criteria);
-        this.completion = completion;
         this.maxRounds = Math.max(1, maxRounds);
         this.modelCall = modelCall;
-    }
-
-    private static List<String> sanitizeCriteria(List<String> criteria) {
-        if (criteria == null) {
-            return null;
-        }
-        List<String> out = criteria.stream()
-                .filter(c -> c != null && !c.isBlank())
-                .map(String::trim)
-                .toList();
-        return out.isEmpty() ? null : out;
     }
 
     @Override
@@ -191,10 +130,7 @@ public final class AutopilotStep implements WorkflowStep {
         String task = String.valueOf(ctx.get(inputKey));
         Map<String, TaskRecord> results = new ConcurrentHashMap<>();   // 子任务 id -> 执行记录
         ctx.put("autopilot.task", task);
-        if (completion != null) {
-            return runRounds(ctx, task, null, new LinkedHashSet<>(), results, 1, 0);
-        }
-        return Mono.fromCallable(() -> hostCriteria != null ? hostCriteria : extractCriteria(task))
+        return Mono.fromCallable(() -> extractCriteria(task))
                 .subscribeOn(SdkSchedulers.io())
                 .flatMapMany(criteria -> {
                     ctx.put("autopilot.criteria", criteria);
@@ -214,7 +150,7 @@ public final class AutopilotStep implements WorkflowStep {
         if (ctx.isCancelled()) {
             return finish(ctx, results, criteria, satisfied, false, "工作流已取消");
         }
-        if (completion != null ? completion.test(ctx) : satisfied.size() >= criteria.size()) {
+        if (satisfied.size() >= criteria.size()) {
             return finish(ctx, results, criteria, satisfied, true, null);
         }
         if (round > maxRounds) {
@@ -242,14 +178,10 @@ public final class AutopilotStep implements WorkflowStep {
     }
 
     /**
-     * 核验：标准模式下，用本轮新产出的证据对未满足标准做一次批量判定
-     * （逐条布尔，无整体裁量）；谓词模式无核验调用。
+     * 核验：用本轮新产出的证据对未满足标准做一次批量判定（逐条布尔，无整体裁量）。
      */
     private WorkflowEvent verifyRound(WorkflowContext ctx, List<String> criteria,
                                       Set<Integer> satisfied, Map<String, TaskRecord> results, int round) {
-        if (criteria == null) {
-            return roundEvent(round, null, satisfied);
-        }
         Map<Integer, List<TaskRecord>> evidence = new LinkedHashMap<>();
         for (TaskRecord r : results.values()) {
             if (!r.success() || r.round() != round) {
@@ -289,10 +221,8 @@ public final class AutopilotStep implements WorkflowStep {
     }
 
     private WorkflowEvent roundEvent(int round, List<String> criteria, Set<Integer> satisfied) {
-        String progress = criteria == null
-                ? "第 " + round + " 轮完成"
-                : "第 " + round + " 轮完成，标准满足 " + satisfied.size() + "/" + criteria.size();
-        return new WorkflowEvent.Iteration(name(), round, progress);
+        return new WorkflowEvent.Iteration(name(), round,
+                "第 " + round + " 轮完成，标准满足 " + satisfied.size() + "/" + criteria.size());
     }
 
     /**
@@ -371,9 +301,6 @@ public final class AutopilotStep implements WorkflowStep {
                 : results.values().stream()
                         .map(r -> "- [" + r.id() + "] " + truncate(r.output()))
                         .collect(Collectors.joining("\n"));
-        if (criteria == null) {
-            return PLAN_PROMPT_NO_GOALS.formatted(MAX_SUBTASKS_PER_ROUND, catalog(), done, task);
-        }
         String unmet = unmetLines(criteria, satisfied);
         return PLAN_PROMPT_WITH_GOALS.formatted(MAX_SUBTASKS_PER_ROUND, catalog(), unmet, done, task);
     }
@@ -429,7 +356,7 @@ public final class AutopilotStep implements WorkflowStep {
                 List<Integer> goals = new ArrayList<>();
                 for (JsonNode g : item.path("goals")) {
                     int n = g.asInt(0);
-                    if (n >= 1 && (criteria == null || n <= criteria.size()) && !goals.contains(n)) {
+                    if (n >= 1 && n <= criteria.size() && !goals.contains(n)) {
                         goals.add(n);
                     }
                 }
@@ -504,6 +431,7 @@ public final class AutopilotStep implements WorkflowStep {
         }
         ctx.put(outputKey == null ? "output." + name() : outputKey, report);
         ctx.put("output." + name(), report);
+        ctx.flow(report);   // 报告作为链路流转内容继续下抛
         ctx.addMessage("[autopilot] " + report);
         String note = completed ? "完成，共 " + results.size() + " 个子任务"
                 : reason + "，标准满足 " + satisfied.size() + "/"

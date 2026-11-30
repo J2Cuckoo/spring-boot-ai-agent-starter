@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class WorkflowContext {
 
+    /** 链路当前流转内容的上下文键：start 装载输入，每个节点把处理结果写回。 */
+    public static final String FLOW_CURRENT = "flow.current";
+
     /** 人工干预信号。 */
     public record HumanSignal(boolean approved, Object payload) {
     }
@@ -43,6 +46,20 @@ public final class WorkflowContext {
 
     public List<String> messages() {
         return messages;
+    }
+
+    /** 链路当前流转内容：start 装载输入，节点处理结果逐级下抛。 */
+    public Object flow() {
+        return vars.get(FLOW_CURRENT);
+    }
+
+    /** 写回链路流转内容（null 清除）。 */
+    public void flow(Object content) {
+        if (content == null) {
+            vars.remove(FLOW_CURRENT);
+        } else {
+            vars.put(FLOW_CURRENT, content);
+        }
     }
 
     public void addMessage(String message) {

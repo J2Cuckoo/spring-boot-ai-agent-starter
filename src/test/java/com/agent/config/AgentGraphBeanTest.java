@@ -49,7 +49,7 @@ class AgentGraphBeanTest {
 
                     // 各自独立完成 start → end 定义
                     AgentGraph ga = a.agentGraph.start("q")
-                            .modelInference("out", ctx2 -> "p", "openai:main", "out")
+                            .node("out")
                             .end("out");
                     AgentGraph gb = b.agentGraph.start("input2").end("input2");
 
