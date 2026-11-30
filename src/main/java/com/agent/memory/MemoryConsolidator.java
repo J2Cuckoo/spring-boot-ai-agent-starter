@@ -62,7 +62,6 @@ public final class MemoryConsolidator implements AutoCloseable {
         String key = "consolidated-" + System.currentTimeMillis();
         store.save(namespace, key, summary, MemoryTier.LONG_TERM);
         store.resetRounds(namespace);
-        log.info("记忆整合完成 namespace={} 条目={} 长期记忆 key={}", namespace, temporary.size(), key);
     }
 
     @Override

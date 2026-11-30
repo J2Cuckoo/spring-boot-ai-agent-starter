@@ -1,10 +1,7 @@
 package com.agent.config;
 
-import com.agent.contract.AgentTool;
 import com.agent.contract.Tool;
 import com.agent.tool.ToolAnnotations;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 
@@ -21,8 +18,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public final class AnnotatedToolRegistry implements BeanPostProcessor {
 
-    private static final Logger log = LoggerFactory.getLogger(AnnotatedToolRegistry.class);
-
     private final Map<Class<?>, Boolean> scanned = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<Tool> tools = new CopyOnWriteArrayList<>();
 
@@ -33,12 +28,7 @@ public final class AnnotatedToolRegistry implements BeanPostProcessor {
         }
         Class<?> type = AopUtils.getTargetClass(bean);
         if (scanned.putIfAbsent(type, Boolean.TRUE) == null) {
-            List<Tool> found = ToolAnnotations.scan(bean);
-            if (!found.isEmpty()) {
-                tools.addAll(found);
-                log.info("发现注解工具 {}: {}（Bean: {}）",
-                        found.stream().map(Tool::name).toList(), type.getName(), beanName);
-            }
+            tools.addAll(ToolAnnotations.scan(bean));
         }
         return bean;
     }

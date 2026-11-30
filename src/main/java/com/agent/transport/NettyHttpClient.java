@@ -33,8 +33,6 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.util.ReferenceCountUtil;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
@@ -55,8 +53,6 @@ import java.util.concurrent.ConcurrentMap;
  * 流式首字节前不判空闲（prefill 静默交 resilience 层），首字节后读空闲超 idleTimeoutSec 断流。
  */
 public final class NettyHttpClient implements AutoCloseable {
-
-    private static final Logger log = LoggerFactory.getLogger(NettyHttpClient.class);
 
     /** 单条流错误体累积上限（字符），防止异常服务端拖垮内存。 */
     private static final int MAX_ERR_BODY_CHARS = 4096;
@@ -601,6 +597,5 @@ public final class NettyHttpClient implements AutoCloseable {
         pools.clear();
         dnsResolver.close();
         group.shutdownGracefully(0, 2, java.util.concurrent.TimeUnit.SECONDS);
-        log.debug("NettyHttpClient 已关闭");
     }
 }

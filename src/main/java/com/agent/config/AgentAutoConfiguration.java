@@ -503,8 +503,6 @@ public class AgentAutoConfiguration {
             } else {
                 builder.memoryStore(memory);
             }
-        } else {
-            log.info("记忆功能已关闭（spring.agent.memory.enabled=false）");
         }
         // RAG：默认关闭；显式 rag.enabled=true 才启用（优先自定义 Bean，其次 Milvus 默认实现）
         if (props.getRag().isEnabled()) {

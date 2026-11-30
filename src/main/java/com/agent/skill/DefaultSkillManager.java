@@ -1,8 +1,5 @@
 package com.agent.skill;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -11,8 +8,6 @@ import java.util.Optional;
  * 默认技能管理器：注册、查询与执行。
  */
 public final class DefaultSkillManager implements SkillManager {
-
-    private static final Logger log = LoggerFactory.getLogger(DefaultSkillManager.class);
 
     private final SkillRegistry registry;
 
@@ -51,7 +46,6 @@ public final class DefaultSkillManager implements SkillManager {
             return SkillResult.fail("技能不存在: " + skillId);
         }
         SkillProgress p = progress == null ? SkillProgress.NOOP : progress;
-        log.debug("执行技能 {}: {}", skillId, args);
         return skill.execute(args, p);
     }
 }

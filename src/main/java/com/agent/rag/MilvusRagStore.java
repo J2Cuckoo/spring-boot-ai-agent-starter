@@ -56,8 +56,6 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
         } finally {
             pool.release(client);
         }
-        log.info("MilvusRagStore 已连接 {}:{} collection={} 池大小={}",
-                config.host(), config.port(), collection, pool.maxSize());
     }
 
     private void ensureCollection(MilvusServiceClient client, int dim) {

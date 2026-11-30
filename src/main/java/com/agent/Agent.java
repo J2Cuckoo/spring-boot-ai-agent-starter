@@ -152,7 +152,6 @@ public final class Agent implements AutoCloseable {
             consolidator.close();
         }
         http.close();
-        log.debug("Agent 已关闭");
     }
 
     // ------------------------------------------------------------ 执行内部
