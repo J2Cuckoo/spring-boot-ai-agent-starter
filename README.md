@@ -33,14 +33,14 @@
 <dependency>
     <groupId>io.github.j2cuckoo</groupId>
     <artifactId>spring-boot-ai-agent-starter</artifactId>
-    <version>2.4.2</version>
+    <version>2.4.3</version>
 </dependency>
 ```
 
 Gradle：
 
 ```groovy
-implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.2'
+implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.3'
 ```
 ### 1.3 可选依赖
 
