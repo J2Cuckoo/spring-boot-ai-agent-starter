@@ -371,20 +371,20 @@ class AgentGraphNewModelTest {
     }
 
     @Test
-    void fileOutputWritesResponseEnvelope() throws Exception {
+    void fileOutputWritesTheResultAsPlainText() throws Exception {
         Path dir = Files.createTempDirectory("graph-out");
         AgentGraph graph = new AgentGraph(agent)
                 .start()
                 .node(echo("final", "最终结论"))
                 .end();
 
+        // 只指定了写文件、没有指定 JSON：文件里就是结果文本本身，不包任何 JSON 结构
         var file = graph.execute().input("x")
-                .output(AgentFileRef.of(dir.toString(), "result.json"));
-        assertThat(Files.exists(Path.of(file.absolutePath()))).isTrue();
-        com.fasterxml.jackson.databind.JsonNode envelope =
-                com.agent.serialize.JacksonConfig.mapper().readTree(Files.readString(Path.of(file.absolutePath())));
-        assertThat(envelope.path("format").asText()).isEqualTo("text");
-        assertThat(envelope.path("content").asText()).isEqualTo("最终结论");
+                .output(AgentFileRef.of(dir.toString(), "result.txt"));
+        Path path = Path.of(file.absolutePath());
+        assertThat(Files.exists(path)).isTrue();
+        assertThat(Files.readString(path)).isEqualTo("最终结论");
+        assertThat(file.sm3()).isEqualTo(com.agent.util.Sm3Utils.sm3Hex("最终结论".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     @Test

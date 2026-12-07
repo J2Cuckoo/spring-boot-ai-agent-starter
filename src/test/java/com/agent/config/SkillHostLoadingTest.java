@@ -1,11 +1,11 @@
 package com.agent.config;
 
-import com.agent.pipeline.impl.SkillInjectInterceptor;
 import com.agent.skill.DefaultSkillManager;
 import com.agent.skill.Skill;
 import com.agent.skill.SkillManager;
 import com.agent.skill.SkillProgress;
 import com.agent.skill.SkillResult;
+import com.agent.skill.SkillTool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -19,6 +19,9 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * 技能在启动时全部加载（宿主配置路径的 skill.md 与已注册技能），以 use_skill 工具提供给模型按语义使用。
+ */
 class SkillHostLoadingTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -33,43 +36,41 @@ class SkillHostLoadingTest {
 
     @Test
     void loadsHostSkillMdFromConfiguredDirectory(@TempDir Path dir) throws Exception {
-        Path skillFile = dir.resolve("host-tool.skill.md");
-        Files.writeString(skillFile, "# 宿主技能\n宿主自带的专属工具说明。");
+        Files.writeString(dir.resolve("host-tool.skill.md"), "# 宿主技能\n宿主自带的专属工具说明。");
 
         runner.withPropertyValues("spring.agent.skills.paths[0]=" + dir.toAbsolutePath())
                 .run(ctx -> {
-                    assertThat(ctx).hasSingleBean(SkillInjectInterceptor.class);
-                    SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
-                    assertThat(interceptor.skillDocs())
-                            .anySatisfy(doc -> assertThat(doc).contains("宿主技能"));
-                    // 技能名取文件名：每次模型交互打印自动加载的技能时使用
-                    assertThat(interceptor.skillNames()).containsExactly("host-tool");
+                    assertThat(ctx).hasSingleBean(SkillTool.class);
+                    SkillTool skillTool = ctx.getBean(SkillTool.class);
+                    // 启动时加载：清单里有该技能（标识取文件名，名称取首个标题，说明取首段）
+                    assertThat(skillTool.catalog()).endsWith("- host-tool：宿主技能——宿主自带的专属工具说明。\n");
+                    // 技能说明全文在模型使用时才加载
+                    assertThat(skillTool.execute(Map.of("skill", "host-tool")))
+                            .isEqualTo("已加载技能「宿主技能」，请按以下说明处理当前请求：\n\n# 宿主技能\n宿主自带的专属工具说明。");
                 });
     }
 
     @Test
-    void noHostSkillMdStillInjectsRegisteredSkillRegistry() {
+    void registeredSkillsAreOfferedToTheModel() {
         runner.withUserConfiguration(HostSkillConfig.class)
                 .run(ctx -> {
-                    SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
-                    // include-registry 默认 true：宿主注册的技能清单注入上下文
-                    assertThat(interceptor.skillDocs())
-                            .anySatisfy(doc -> assertThat(doc).contains("greet"));
-                    assertThat(interceptor.skillNames()).containsExactly("问候（greet）");
+                    SkillTool skillTool = ctx.getBean(SkillTool.class);
+                    // include-registry 默认 true：已注册技能同样提供给模型，使用时执行
+                    assertThat(skillTool.catalog()).endsWith("- greet：问候——测试用宿主技能\n");
+                    assertThat(skillTool.execute(Map.of("skill", "greet"))).isEqualTo("hi");
                 });
     }
 
     @Test
-    void skillMdAndRegistryAreBothRegisteredByName(@TempDir Path dir) throws Exception {
+    void skillMdAndRegisteredSkillsAreBothLoaded(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("pricing.skill.md"), "# 定价\n定价技能说明。");
 
         runner.withUserConfiguration(HostSkillConfig.class)
                 .withPropertyValues("spring.agent.skills.paths[0]=" + dir.toAbsolutePath())
                 .run(ctx -> {
-                    SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
-                    // 注入顺序：skill.md 在前，已注册技能清单在后；清单内各技能分别登记
-                    assertThat(interceptor.skillNames()).containsExactly("pricing", "问候（greet）");
-                    assertThat(interceptor.skillDocs()).hasSize(2);
+                    // 清单顺序：skill.md 在前，已注册技能在后
+                    assertThat(ctx.getBean(SkillTool.class).catalog()).endsWith(
+                            "- pricing：定价——定价技能说明。\n- greet：问候——测试用宿主技能\n");
                 });
     }
 
@@ -78,9 +79,10 @@ class SkillHostLoadingTest {
         runner.withUserConfiguration(HostSkillConfig.class)
                 .withPropertyValues("spring.agent.skills.include-registry=false")
                 .run(ctx -> {
-                    SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
-                    assertThat(interceptor.skillDocs()).isEmpty();
-                    assertThat(interceptor.skillNames()).isEmpty();
+                    SkillTool skillTool = ctx.getBean(SkillTool.class);
+                    // 关闭后已注册技能不提供给模型
+                    assertThat(skillTool.isEmpty()).isTrue();
+                    assertThat(skillTool.execute(Map.of("skill", "greet"))).startsWith("技能不存在：greet");
                 });
     }
 

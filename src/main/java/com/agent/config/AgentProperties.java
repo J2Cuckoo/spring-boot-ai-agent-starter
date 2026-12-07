@@ -140,13 +140,14 @@ public class AgentProperties {
 
     /**
      * 宿主技能配置：skill.md 由宿主应用提供，SDK 不内置。
+     技能在项目启动时全部加载；模型交互中由模型按语义经 use_skill 工具自行使用。
      */
     public static class Skills {
         /**
          * 宿主 skill.md 路径列表，元素可为文件或目录（目录下扫描 *.skill.md）。
          */
         private java.util.List<String> paths = new java.util.ArrayList<>();
-        /** 是否把已注册技能（宿主 @Bean 或 SPI 注册）的清单注入上下文。 */
+        /** 已注册技能（宿主 @Bean 或 SPI 注册）是否提供给模型按语义使用。 */
         private boolean includeRegistry = true;
 
         public java.util.List<String> getPaths() {

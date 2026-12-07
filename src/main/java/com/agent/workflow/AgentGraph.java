@@ -65,8 +65,8 @@ import java.util.function.Supplier;
  * String result = graph.execute().input("问题").output();
  * }</pre>
  *
- * <p>链路最终内容在 end 收口时记录于输出键。输出与 Agent 单次调用同一规范（四种终结互斥）：{@code output()}（字符串）、
- * {@code output(Class)}（JSON 纠偏）、{@code output(AgentFileRef)}（响应信封文件）、
+ * <p>链路最终内容在 end 收口时记录于输出键。输出与 Agent 单次调用同一规范（四种终结互斥）：{@code output()}（文本，不指定格式时的默认）、
+ * {@code output(Class)}（JSON，指定了才输出 JSON）、{@code output(AgentFileRef)}（结果文本直接写入文件）、
  * {@code stream().subscribe(...).output()}（流式事件）。</p>
  */
 public final class AgentGraph {

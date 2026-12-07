@@ -1,6 +1,5 @@
 package com.agent.output;
 
-import com.agent.serialize.JacksonConfig;
 import com.agent.util.Sm3Utils;
 
 import java.io.IOException;
@@ -10,19 +9,17 @@ import java.nio.file.Path;
 import java.time.Instant;
 
 /**
- * 以响应信封格式把结果写磁盘（pretty JSON），自动创建目录，
+ * 把结果以普通文本（UTF-8）直接写磁盘，自动创建目录，
  * 返回含绝对路径/相对路径/文件名/类型/大小/国密 SM3 摘要/完成时间的 {@link AgentFile}。
  */
 public final class ResponseFileWriter {
 
-    public AgentFile write(AgentFileRef fileRef, ResponseEnvelope envelope) {
+    public AgentFile write(AgentFileRef fileRef, String content) {
         try {
             Path dir = Path.of(fileRef.path());
             Files.createDirectories(dir);
             Path file = dir.resolve(fileRef.fileName());
-            byte[] bytes = JacksonConfig.mapper()
-                    .writerWithDefaultPrettyPrinter()
-                    .writeValueAsBytes(envelope);
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
             Files.write(file, bytes);
 
             String absolutePath = file.toAbsolutePath().toString();
@@ -35,7 +32,7 @@ public final class ResponseFileWriter {
             return new AgentFile(absolutePath, relativePath, fileName,
                     fileType, sizeBytes, sm3, finishedAt);
         } catch (IOException e) {
-            throw new IllegalStateException("写出响应文件失败: " + fileRef.path() + "/" + fileRef.fileName(), e);
+            throw new IllegalStateException("写出结果文件失败: " + fileRef.path() + "/" + fileRef.fileName(), e);
         }
     }
 

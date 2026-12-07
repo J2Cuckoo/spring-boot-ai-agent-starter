@@ -7,11 +7,16 @@ import com.agent.contract.ErrorCodes;
 import com.agent.model.ModelRef;
 import com.agent.model.Provider;
 import com.agent.model.ProviderType;
+import com.agent.output.AgentFile;
+import com.agent.output.AgentFileRef;
 import com.agent.serialize.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -101,6 +106,19 @@ class AgentModelSwitchTest {
 
             assertThat(requestedModels(platform)).containsExactly("qwen-y");
             assertThat(tokens).containsExactly("来自 qwen-y 的回答");
+        }
+    }
+
+    @Test
+    void fileOutputWritesThePlainTextAnswer() throws Exception {
+        try (LocalPlatform platform = platform(); Agent agent = agent(platform)) {
+            Path dir = Files.createTempDirectory("agent-out");
+            AgentFile file = agent.chat("hi").write(AgentFileRef.of(dir.toString(), "answer.txt"));
+
+            // 只指定了写文件、没有指定 JSON：文件里就是模型返回的普通文本，不包任何 JSON 结构
+            assertThat(Files.readString(Path.of(file.absolutePath()))).isEqualTo("来自 gpt-x 的回答");
+            assertThat(file.sizeBytes())
+                    .isEqualTo("来自 gpt-x 的回答".getBytes(StandardCharsets.UTF_8).length);
         }
     }
 

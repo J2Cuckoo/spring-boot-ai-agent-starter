@@ -2,12 +2,10 @@ package com.agent.output;
 
 import com.agent.Agent;
 import com.agent.contract.ChatRequest;
-import com.agent.contract.ChatResponse;
 import com.agent.contract.Message;
 import com.agent.contract.ToolSpec;
 import com.agent.serialize.JacksonConfig;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -211,11 +209,11 @@ public final class Conversation {
         return blockingJson(type);
     }
 
-    /** 阻塞，以响应信封格式写文件，返回 {@link AgentFile} 元数据。 */
+    /** 阻塞，把结果以普通文本直接写入文件，返回 {@link AgentFile} 元数据。 */
     public AgentFile write(AgentFileRef fileRef) {
         requireActive();
         markTerminated();
-        return blockingFile(fileRef);
+        return new ResponseFileWriter().write(fileRef, agent.blockingResponse(this, false).content());
     }
 
     /** 进入流式订阅阶段：{@code .stream().subscribe(回调).write()}——
@@ -249,22 +247,6 @@ public final class Conversation {
         } catch (Exception e) {
             throw new JsonOutputException(e.getMessage(), originalRaw);
         }
-    }
-
-    AgentFile blockingFile(AgentFileRef fileRef) {
-        ChatResponse resp = agent.blockingResponse(this, false);
-        String ref = agent.resolvedRef(this);
-        String provider = ref.contains(":") ? ref.substring(0, ref.indexOf(':')) : ref;
-        ResponseEnvelope envelope = new ResponseEnvelope(
-                "text",
-                ref,
-                provider,
-                resp.content(),
-                resp.toolCalls(),
-                resp.usage(),
-                resp.finishReason(),
-                Instant.now().toString());
-        return new ResponseFileWriter().write(fileRef, envelope);
     }
 
     // ------------------------------------------------------------ 内部

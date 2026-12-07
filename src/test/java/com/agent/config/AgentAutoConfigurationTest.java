@@ -31,7 +31,7 @@ class AgentAutoConfigurationTest {
             assertThat(ctx).hasSingleBean(ModelRegistry.class);
             assertThat(ctx).hasSingleBean(com.agent.transport.NettyHttpClient.class);
             assertThat(ctx).hasSingleBean(com.agent.skill.SkillManager.class);
-            assertThat(ctx).hasSingleBean(com.agent.pipeline.impl.SkillInjectInterceptor.class);
+            assertThat(ctx).hasSingleBean(com.agent.skill.SkillTool.class);
             assertThat(ctx).doesNotHaveBean(com.agent.memory.MemoryStore.class);   // 无 Redis，降级关闭
             assertThat(ctx).doesNotHaveBean(com.agent.pipeline.impl.MemoryInterceptor.class);
 

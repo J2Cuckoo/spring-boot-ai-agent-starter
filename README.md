@@ -33,14 +33,14 @@
 <dependency>
     <groupId>io.github.j2cuckoo</groupId>
     <artifactId>spring-boot-ai-agent-starter</artifactId>
-    <version>2.4.3</version>
+    <version>2.4.4</version>
 </dependency>
 ```
 
 Gradle：
 
 ```groovy
-implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.3'
+implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.4'
 ```
 ### 1.3 可选依赖
 
@@ -126,22 +126,16 @@ SDK 的所有入口（`chat` 单次调用与 AgentGraph 工作流）都遵循同
 ```
 用户输入
   ↓
-系统解析意图（AgentGraph 用 autopilot 意图节点自动解析并执行；单次调用由拦截器链隐式处理）
-  ↓
-匹配 / 加载 Skill（SkillManager，宿主 @Bean 或 SPI 注册）
-  ↓
-Skill 初始化（参数、工具、上下文）
-  ↓
-Skill 内部加载提示词模板（skill.md / systemTemplate + variable）
-  ↓
-模板 + 上下文 → 最终 Prompt（拦截器链注入：技能清单、记忆、RAG 召回）
+拦截器链注入上下文（技能清单、记忆、RAG 召回）
   ↓
 调用大模型（协议适配 → Netty 传输 → 事件流）
+  ↓
+模型按语义使用技能（需要时调用 use_skill：加载技能说明或执行技能，再继续作答）
   ↓
 输出结果（write / write(Class) / write(AgentFileRef) / stream().subscribe(...).write()）
 ```
 
-单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中 `autopilot` 意图节点把整条链路循环全自动执行（制定标准 → 拆解 → 并行调度 → 核验推进 → 整合输出，见 4.10 工作流）。
+技能在项目启动时全部加载；单次调用中，技能清单、记忆、RAG 召回由拦截器链注入（`MemoryInterceptor`、`RagInterceptor` 可继承重载），技能用不用、用哪个由模型在交互中按语义决定（见 4.9 技能）。AgentGraph 中 `autopilot` 意图节点把整条链路循环全自动执行（制定标准 → 拆解 → 并行调度 → 核验推进 → 整合输出，见 4.10 工作流）。
 
 ## 3. 输出方式
 
@@ -156,10 +150,12 @@ String text = agent.chat("Java 17 密封接口的作用?").write();
 // 返回反序列化后的对象；输出不合法时自动纠偏重试一次，仍失败抛 JsonOutputException
 Weather weather = agent.chat("北京今天天气如何").write(Weather.class);
 
-// 写文件，返回 AgentFile 元数据
+// 写文件：结果文本直接写入文件，返回 AgentFile 元数据
 AgentFile file = agent.chat("生成季度报告")
-        .write(AgentFileRef.of("./output", "report.json"));
+        .write(AgentFileRef.of("./output", "report.txt"));
 ```
+
+输出格式只有显式指定才变：`write()` / `output()` / `write(AgentFileRef)` / `output(AgentFileRef)` 都不指定格式，一律是普通文本（文件里写的就是结果文本本身）；只有 `write(Class)` / `output(Class)` 才输出 JSON，`stream()` / `GraphExecution.stream()` 才是流式。SDK 内部的模型调用同样遵守：没有指定格式的调用一律要求普通文本，只有必须解析结构的环节才要求 JSON。
 
 ### 3.2 流式写法
 
@@ -361,7 +357,7 @@ public class WeatherService {
 }
 ```
 
-工具加载规则：**任何模型交互默认自动加载全部注册工具，由模型自行选择调用**；指定工具时只加载指定项。此规则覆盖一切模型调用路径——普通对话、工作流流转节点、AI 门禁、裁判对抗、自主编排、记忆整理、JSON 纠偏等内部模型调用同样自动加载工具与技能。
+工具加载规则：**任何模型交互默认自动加载全部注册工具，由模型自行选择调用**；指定工具时只加载指定项。此规则覆盖一切模型调用路径——普通对话、工作流流转节点、AI 门禁、裁判对抗、自主编排、记忆整理、JSON 纠偏等内部模型调用同样自动加载工具与技能（技能即 `use_skill` 工具，见 4.9）。
 
 ```java
 String result = agent.chat("北京今天天气怎么样").write();                  // 默认：自动加载全部工具
@@ -457,15 +453,33 @@ ragStore.index("doc-1", "要检索的文档内容……");
 
 ### 4.9 技能
 
-skill.md 由宿主提供，SDK 不内置。放在 `skills.paths` 配置的文件或目录里，或放到宿主 `resources/skills/*.skill.md` 自动发现。`include-registry` 默认 true，会把已注册技能（宿主 @Bean 或 SPI 注册）的清单一并注入。非 Spring 环境（Builder）配置 `.skillManager(...)` 时同样自动注入已注册技能清单。
+技能的加载与使用是分开的：
 
-每次模型交互只要加载了技能，就会打印本次自动加载的技能（INFO，logger `com.agent.pipeline.impl.SkillInjectInterceptor`），一次交互一行；工作流、自主编排内部的每次模型交互同样各打印一行：
+- **加载**发生在项目启动时，全部技能一次读入，SDK 不内置任何技能：`skills.paths` 配置的文件或目录（目录扫描 `*.skill.md`）、宿主 `resources/skills/*.skill.md`、已注册技能（宿主 @Bean 或 SPI 注册）。
+- **使用**发生在模型交互中，由模型按语义自行决定。每次交互把技能清单（标识、名称、一句说明）注入提示词并提供 `use_skill` 工具；模型判断当前请求需要某项技能时调用它，SDK 在此刻打印一行 INFO（logger `com.agent.skill.SkillTool`）：
 
 ```
-siliconflow:XingChenAGI/Xing4.1-Preview 自动加载技能：2 个（pricing、网页搜索（web-search））
+使用技能：定价分析（pricing）
 ```
 
-没有加载任何技能时不打印。skill.md 类技能显示为文件名（去掉 `.skill.md`），已注册技能显示为 `名称（id）`。
+随后把技能说明全文（skill.md）或执行结果（已注册技能，模型给出的参数经 `args` 传入）返回给模型，模型据此继续作答。不使用技能的交互不打印任何日志；没有加载任何技能时不提供该工具、不注入清单。
+
+技能说明全文不再每次整份注入，用到时才加载，因此依赖模型的工具调用能力。skill.md 的写法——首个标题是技能名称，其后第一段文字是清单里的一句说明，正文在使用时返回给模型：
+
+```markdown
+# 定价分析
+根据竞品信息给出定价建议。
+
+## 步骤
+1. 列出竞品
+2. 对比定价
+3. 给出建议区间与理由
+```
+
+- 标识取文件名（去掉 `.skill.md`），在清单里显示为 `- pricing：定价分析——根据竞品信息给出定价建议`。
+- `include-registry` 默认 true：已注册技能同样提供给模型；设为 false 时模型只能使用 skill.md 技能。
+- 自主编排（4.10）里，拆解按语义选定的技能子任务在执行时同样打印 `使用技能：X`。
+- 非 Spring 环境（Builder）配置 `.skillManager(...)` 时，已注册技能同样以 `use_skill` 提供给模型（见第 5 节）。
 
 ### 4.10 工作流定义与执行分离（AgentGraph）
 
@@ -515,7 +529,7 @@ graph.condition(c -> c.when(ctx -> need(ctx)).then(refine).otherwise("summary"))
 ```java
 graph.execute().input("问题").output();                                // 字符串
 graph.execute().input("问题").output(Report.class);                    // JSON（解析失败自动纠偏一次）
-graph.execute().input("问题").output(AgentFileRef.of(".", "r.json"));  // 响应信封写文件
+graph.execute().input("问题").output(AgentFileRef.of(".", "r.txt"));    // 文件：结果文本直接写入
 graph.execute().input("问题")
         .stream().subscribe(e -> handle(e)).output();                  // 流式事件，阻塞至消费完毕
 ```
@@ -556,12 +570,12 @@ String result = graph.execute().input("question", "调研竞品并给出定价�
 `result` 就是编排给出的**最终结果本身**（上例为竞品调研与定价建议的正文），不是进度报告。`autopilot` 与其他节点遵循同一输出规范，四种终结任选其一：
 
 ```java
-graph.execute().input("question", "调研竞品并给出定价建议").output();               // 文本：最终结果
-graph.execute().input("question", "调研竞品并给出定价建议").output(Report.class);   // JSON
+graph.execute().input("question", "调研竞品并给出定价建议").output();               // 文本：不指定格式时的默认
+graph.execute().input("question", "调研竞品并给出定价建议").output(Report.class);   // JSON：指定了才输出 JSON
 graph.execute().input("question", "调研竞品并给出定价建议")
         .stream().subscribe(e -> handle(e)).output();                              // 流式：进度事件 + 最终结果逐 token
 graph.execute().input("question", "调研竞品并给出定价建议")
-        .output(AgentFileRef.of(".", "report.json"));                              // 文件：最终结果写入响应信封
+        .output(AgentFileRef.of(".", "report.txt"));                                // 文件：结果文本直接写入文件
 ```
 
 `autopilot` **完成与否由代码判定，模型无权声明主任务完成**：首轮把主任务解析为可核验的标准清单（写入 `autopilot.criteria` 可审计），此后子任务结果逐条核验，全部满足即完成；核验仅判定单条子任务结果是否满足单条标准，无整体裁量。
@@ -577,7 +591,7 @@ graph.execute().input("question", "调研竞品并给出定价建议")
 
 上下文产物：`autopilot.criteria` 标准清单；`autopilot.completed` 是否全部满足；`autopilot.results` 各子任务结果；`autopilot.result.<子任务id>` 单条结果。流式终结可订阅 `Iteration` 事件（标准、每轮拆解、各子任务完成情况、核验进度，均为自然语言文本）与 `ModelEvent`（最终结果的 token）。
 
-提示词约束：SDK 内置提示词（编排计划、标准核验、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词里的数据一律 JSON，不使用标签格式。拆解只携带已完成子任务结果的 1000 字符预览，核验与整合使用完整结果（单条上限 20000 字符，防异常超大输出撑爆上下文）。
+提示词约束：SDK 内置提示词（编排计划、标准核验、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话。喂给模型的数据（技能清单、标准、已执行子任务、参数、上游结果）一律普通文本，子任务结果与最终结果也要求模型输出普通文本；只有必须解析结构的标准、拆解、核验三个环节才要求模型输出 JSON。拆解只携带已完成子任务结果的 1000 字符预览，核验与整合使用完整结果（单条上限 20000 字符，防异常超大输出撑爆上下文）。
 
 七类意图模式总览（分支传流程节点实例或主链已声明节点的 key）：
 
@@ -620,6 +634,21 @@ try {
 ```
 
 Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.resilience(...)`、`.memoryStore(...)`、`.ragStore(...)`、`.skillManager(...)`。Provider 有 `Provider.openai(key)`、`Provider.claude(key)`、`Provider.gemini(key)`、`Provider.ollama(baseUrl)` 四个快捷方法。`.registerModel(...)` 可以省略：只注册 provider 时，`provider:模型真实名` 直接引用（如 `.defaultModel("openai:gpt-4o")`），`registerModel` 只用于声明别名与模型级参数。
+
+配置 `.skillManager(...)` 后，已注册技能自动以 `use_skill` 工具提供给模型。要同时提供 skill.md 技能，自己构造技能工具后注册为工具与拦截器：
+
+```java
+import com.agent.skill.SkillTool;
+
+SkillTool skills = new SkillTool(
+        List.of(SkillTool.Document.of("pricing.skill.md", Files.readString(Path.of("skills/pricing.skill.md")))),
+        manager);                                   // manager 为已注册技能，可为 null
+
+Agent agent = Agent.builder()
+        .tool(skills)                               // use_skill：模型按语义调用
+        .addInterceptor(skills)                     // 技能清单注入每一次模型交互
+        .build();
+```
 
 ## 6. 错误码
 
@@ -752,7 +781,7 @@ spring:
     skills:
       paths:                               # 可省；宿主 skill.md 路径列表，元素为文件或目录（目录扫描 *.skill.md）
         - /opt/my-app/skills
-      include-registry: true               # 可省，默认 true；是否附加注入已注册技能清单（宿主 @Bean/SPI 注册）
+      include-registry: true               # 可省，默认 true；已注册技能（宿主 @Bean/SPI 注册）是否提供给模型按语义使用
 
     # ---------- Netty 传输（整段可省略，一般无需调整） ----------
     transport:
@@ -816,8 +845,8 @@ spring:
 | `rag.milvus.pool.max-size/acquire-timeout-ms` | 4 / 5000 | Milvus 连接池 |
 | `gate.human-gate` | false | 门禁开关 |
 | `gate.model` | 无，开启时必填 | 门禁模型 |
-| `skills.paths` | 空 | skill.md 路径 |
-| `skills.include-registry` | true | 注入技能清单 |
+| `skills.paths` | 空 | 宿主 skill.md 路径（文件或目录），启动时全部加载 |
+| `skills.include-registry` | true | 已注册技能是否提供给模型按语义使用 |
 | `transport.*` | 见 7.1 | Netty 参数 |
 | `resilience.*` | 见 7.1 | 容错参数 |
 
@@ -827,7 +856,9 @@ spring:
 - SDK 不内置 Key 和端点，配置全部来自宿主；所有 Bean 带 `@ConditionalOnMissingBean`，可覆盖。
 - 输出链一律以 `.write` 结尾；默认阻塞，`.stream().subscribe(...).write()` 为流式。
 - 输出形态只有四种：文本、JSON、流式、文件。任何节点（含自主编排）都只产出这四种形态的数据，不产出带标签标记的伪结构内容；节点进度走流式事件，不混进结果里。
+- 不指定格式时永远默认普通文本：只有显式指定（`write(Class)` / `output(Class)`）才输出 JSON，显式指定流式或写文件才得到对应形态；写文件写入的是结果文本本身。SDK 内部的模型调用与喂给模型的数据同样默认普通文本。
 - 模型免注册：provider 配置了端点与 key，其下任意模型都可直接按真实名引用；模型是否存在由平台判定，不存在时调用报 `MODEL_NOT_FOUND`。
+- 技能加载与使用分离：启动时全部加载；模型交互中由模型按语义调用使用，使用的那一刻打印 `使用技能：X`，不用不打印。
 - 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 用 `autopilot` 意图节点自动编排执行。
 - 线程模型全局统一：网络 IO 全程在 Netty EventLoop（纯非阻塞，SSE 帧零拷贝切分、背压由 request(n) 驱动）；协议 JSON 解析与事件组装、记忆 Redis 读写、RAG 检索、工具执行、模型阻塞等待全部在 SDK 专属 `SdkSchedulers` IO 线程池（与宿主线程池完全隔离，不使用虚拟线程）。三层互不占用：网络线程不会被业务解析占满，业务也不阻塞在网络上。可用系统属性 `agent.io.threads`、`agent.io.queue` 调整。
 - 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `@AgentTool` 注解（`Tool` 接口保留兼容）。

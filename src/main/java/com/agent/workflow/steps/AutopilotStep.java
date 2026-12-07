@@ -11,6 +11,7 @@ import com.agent.serialize.JacksonConfig;
 import com.agent.skill.Skill;
 import com.agent.skill.SkillManager;
 import com.agent.skill.SkillResult;
+import com.agent.skill.SkillTool;
 import com.agent.util.SdkSchedulers;
 import com.agent.workflow.WorkflowContext;
 import com.agent.workflow.WorkflowEvent;
@@ -23,6 +24,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * 自主任务编排节点：「拆解 → 执行 → 核验 → 推进」循环，收口时整合出最终结果。
@@ -43,6 +46,9 @@ import java.util.function.Function;
  * <p>输出即结果：基于全部子任务结果整合出最终结果，写入输出键并随链路下抛。文本终结直接得到结果；
  * 流式终结逐 token 收到结果（{@link WorkflowEvent.ModelEvent}），进度经 {@link WorkflowEvent.Iteration} 发布；
  * JSON 与文件终结由 {@code GraphExecution} 按同一内容处理。节点自身不产出任何进度报告。</p>
+ * <p>输出格式：没有指定格式的一律普通文本——子任务结果与最终结果都要求模型输出普通文本，喂给模型的数据
+ * （技能清单、标准、已执行子任务、参数、上游结果）也按普通文本呈现；只有必须解析结构的标准、拆解、核验
+ * 三个环节才要求模型输出 JSON。</p>
  * <p>标准全部满足即完成。达到轮数上限或连续两轮拆不出子任务时同样整合输出，并要求结果对未满足部分如实说明缺口，
  * {@code autopilot.completed} 记为 false。失败不伪装成结果：模型调用失败、结构化输出纠偏后仍不合法、工作流取消，
  * 均作为节点失败上抛。</p>
@@ -63,8 +69,10 @@ public final class AutopilotStep implements WorkflowStep {
     private static final int PREVIEW_MAX_CHARS = 1000;
     /** 单条子任务结果进入执行、核验与整合提示词的长度上限（字符），防异常超大输出撑爆上下文。 */
     private static final int RESULT_MAX_CHARS = 20_000;
+    /** 提示词里没有可列的数据时的占位。 */
+    private static final String NONE = "（无）";
 
-    // ------------------------------------------------------------ 提示词（指令为文本，数据一律 JSON）
+    // ------------------------------------------------------------ 提示词（喂给模型的数据一律普通文本；只有要解析结构的环节才要求模型输出 JSON）
 
     private static final String CRITERIA_PROMPT = """
             依据任务制定完成标准，每条标准必须可依据子任务结果判定是否满足。
@@ -80,33 +88,42 @@ public final class AutopilotStep implements WorkflowStep {
             - goals：本子任务结果可满足的标准序号，整数数组。
             - dependsOn：仅填必须先完成的子任务id；可并行留空数组。
             - 子任务数≤%d。
-            技能清单：%s
-            未满足标准：%s
-            已执行子任务：%s
+            技能清单：
+            %s
+            未满足标准：
+            %s
+            已执行子任务：
+            %s
             主任务：
             %s""";
 
     private static final String VERIFY_PROMPT = """
             逐条判定标准是否被满足，仅依据子任务结果判定；依据不足判false。
             输出JSON：{"checks":[{"goal":标准序号,"satisfied":true或false}]}
-            待判定标准：%s
-            子任务结果：%s""";
+            待判定标准：
+            %s
+            子任务结果：
+            %s""";
 
     private static final String EXECUTE_PROMPT = """
-            执行子任务，只输出结果。
+            执行子任务，只输出结果（普通文本，不要输出 JSON）。
             主任务：%s
             子任务：%s
-            参数：%s
-            上游结果：%s""";
+            参数：
+            %s
+            上游结果：
+            %s""";
 
     private static final String SYNTHESIZE_PROMPT = """
-            依据子任务结果完成主任务，只输出最终结果。
+            依据子任务结果完成主任务，只输出最终结果（普通文本，不要输出 JSON）。
             主任务：%s
-            子任务结果：%s""";
+            子任务结果：
+            %s""";
 
     private static final String GAP_INSTRUCTION = """
 
-            以下标准尚未满足，对应内容如实说明缺口，不得编造：%s""";
+            以下标准尚未满足，对应内容如实说明缺口，不得编造：
+            %s""";
 
     private static final String CORRECTION = """
 
@@ -278,17 +295,17 @@ public final class AutopilotStep implements WorkflowStep {
 
         /** 技能调用或模型推理（均带依赖子任务的结果作为上游输入），结果如实返回。 */
         private TaskOutcome run(SubTask t) {
-            List<Map<String, Object>> upstream = new ArrayList<>();
+            List<TaskRecord> upstream = new ArrayList<>();
             for (String id : t.dependsOn()) {
                 TaskRecord r = records.get(id);
                 if (r != null) {
-                    upstream.add(view(r, false));
+                    upstream.add(r);
                 }
             }
             return t.hasSkill() ? skill(t, upstream) : infer(t, upstream);
         }
 
-        private TaskOutcome skill(SubTask t, List<Map<String, Object>> upstream) {
+        private TaskOutcome skill(SubTask t, List<TaskRecord> upstream) {
             SkillManager manager = agent.config().skillManager();
             if (manager == null) {
                 return new TaskOutcome(false, "技能管理器未配置，无法执行 " + t.skill());
@@ -296,9 +313,11 @@ public final class AutopilotStep implements WorkflowStep {
             Map<String, Object> args = new LinkedHashMap<>(t.args());
             if (!upstream.isEmpty()) {
                 Map<String, String> results = new LinkedHashMap<>();
-                upstream.forEach(u -> results.put((String) u.get("id"), (String) u.get("output")));
+                upstream.forEach(r -> results.put(r.id(), r.output()));
                 args.put("upstream", results);
             }
+            // 拆解时按语义选定的技能在此使用
+            manager.find(t.skill()).ifPresent(skill -> SkillTool.recordUse(skill.name(), skill.id()));
             SkillResult result = manager.execute(t.skill(), args, null);
             if (result == null) {
                 return new TaskOutcome(false, "技能无返回: " + t.skill());
@@ -311,8 +330,8 @@ public final class AutopilotStep implements WorkflowStep {
         }
 
         /** 无匹配技能的子任务：由模型执行（用本节点指定的模型，工具与技能照常自动加载）。 */
-        private TaskOutcome infer(SubTask t, List<Map<String, Object>> upstream) {
-            String answer = text(EXECUTE_PROMPT.formatted(task, t.title(), toJson(t.args()), toJson(upstream)));
+        private TaskOutcome infer(SubTask t, List<TaskRecord> upstream) {
+            String answer = text(EXECUTE_PROMPT.formatted(task, t.title(), argsText(t.args()), tasksText(upstream, false)));
             return answer == null || answer.isBlank()
                     ? new TaskOutcome(false, "模型未返回结果")
                     : new TaskOutcome(true, answer);
@@ -334,12 +353,11 @@ public final class AutopilotStep implements WorkflowStep {
                 }
             }
             if (!targets.isEmpty()) {
-                String evidence = toJson(ordered().stream()
+                List<TaskRecord> evidence = executed().stream()
                         .filter(TaskRecord::success)
                         .filter(r -> r.goals().stream().anyMatch(targets::contains))
-                        .map(r -> view(r, false))
-                        .toList());
-                JsonNode checks = structured(VERIFY_PROMPT.formatted(toJson(standards(targets)), evidence),
+                        .toList();
+                JsonNode checks = structured(VERIFY_PROMPT.formatted(standardsText(targets), tasksText(evidence, false)),
                         "标准核验", node -> array(node, "checks"));
                 for (JsonNode check : checks) {
                     int goal = check.path("goal").asInt(0);
@@ -356,7 +374,7 @@ public final class AutopilotStep implements WorkflowStep {
         private Flux<WorkflowEvent> finish(boolean completed, String reason, int rounds) {
             ctx.put("autopilot.completed", completed);
             Map<String, String> results = new LinkedHashMap<>();
-            ordered().forEach(r -> results.put(r.id(), (r.success() ? "" : "失败：") + r.output()));
+            executed().forEach(r -> results.put(r.id(), (r.success() ? "" : "失败：") + r.output()));
             ctx.put("autopilot.results", results);
             String progress = "标准满足 " + satisfied.size() + "/" + criteria.size()
                     + "，共执行 " + records.size() + " 个子任务";
@@ -371,10 +389,10 @@ public final class AutopilotStep implements WorkflowStep {
             if (ctx.isCancelled()) {
                 return Flux.error(new IllegalStateException(CANCELLED));
             }
-            String base = SYNTHESIZE_PROMPT.formatted(task, toJson(executed(false)));
+            String base = SYNTHESIZE_PROMPT.formatted(task, tasksText(executed(), false));
             String prompt = satisfied.size() == criteria.size()
                     ? base
-                    : base + GAP_INSTRUCTION.formatted(toJson(standards(unmet())));
+                    : base + GAP_INSTRUCTION.formatted(standardsText(unmet()));
             Flux<ChatEvent> events = modelCall != null
                     ? Mono.fromCallable(() -> (ChatEvent) ChatEvent.token(modelCall.apply(prompt)))
                             .subscribeOn(SdkSchedulers.io()).flux()
@@ -404,8 +422,8 @@ public final class AutopilotStep implements WorkflowStep {
 
         private List<SubTask> plan(int round) {
             List<Integer> unmet = unmet();
-            return structured(PLAN_PROMPT.formatted(MAX_SUBTASKS_PER_ROUND, toJson(skills()),
-                            toJson(standards(unmet)), toJson(executed(true)), task),
+            return structured(PLAN_PROMPT.formatted(MAX_SUBTASKS_PER_ROUND, skillsText(),
+                            standardsText(unmet), tasksText(executed(), true), task),
                     "子任务拆解", node -> parsePlan(node, round, unmet));
         }
 
@@ -451,7 +469,7 @@ public final class AutopilotStep implements WorkflowStep {
             return tasks;
         }
 
-        // ------------------------------------------------------------ 数据视图（提示词里的数据一律 JSON）
+        // ------------------------------------------------------------ 喂给模型的数据（一律普通文本）
 
         private List<Integer> unmet() {
             List<Integer> out = new ArrayList<>();
@@ -463,54 +481,55 @@ public final class AutopilotStep implements WorkflowStep {
             return out;
         }
 
-        /** 标准视图：{"goal":序号,"criterion":标准}。 */
-        private List<Map<String, Object>> standards(List<Integer> goals) {
-            List<Map<String, Object>> out = new ArrayList<>(goals.size());
-            for (int goal : goals) {
-                Map<String, Object> standard = new LinkedHashMap<>();
-                standard.put("goal", goal);
-                standard.put("criterion", criteria.get(goal - 1));
-                out.add(standard);
-            }
-            return out;
+        /** 标准清单：按序号逐行。 */
+        private String standardsText(List<Integer> goals) {
+            return goals.isEmpty() ? NONE
+                    : goals.stream().map(goal -> goal + ". " + criteria.get(goal - 1))
+                            .collect(Collectors.joining("\n"));
         }
 
-        private List<Map<String, Object>> skills() {
+        /** 技能清单：每个技能一行「- 标识：名称——说明」，按标识排序。 */
+        private String skillsText() {
             SkillManager manager = agent.config().skillManager();
-            if (manager == null) {
-                return List.of();
+            if (manager == null || manager.all().isEmpty()) {
+                return NONE;
             }
-            List<Map<String, Object>> out = new ArrayList<>();
-            for (Skill skill : manager.all()) {
-                Map<String, Object> view = new LinkedHashMap<>();
-                view.put("id", skill.id());
-                view.put("name", skill.name());
-                view.put("description", skill.description());
-                out.add(view);
-            }
-            return out;
+            return manager.all().stream()
+                    .sorted(Comparator.comparing(Skill::id))
+                    .map(skill -> SkillTool.line(skill.id(), skill.name(), skill.description()))
+                    .collect(Collectors.joining("\n"));
         }
 
-        /** 已执行子任务视图（含失败项，失败原因在 output）。 */
-        private List<Map<String, Object>> executed(boolean preview) {
-            return ordered().stream().map(r -> view(r, preview)).toList();
-        }
-
-        /** 子任务视图：{"id","title","status","output"}。 */
-        private Map<String, Object> view(TaskRecord r, boolean preview) {
-            Map<String, Object> view = new LinkedHashMap<>();
-            view.put("id", r.id());
-            view.put("title", r.title());
-            view.put("status", r.success() ? "success" : "failed");
-            view.put("output", clip(r.output(), preview ? PREVIEW_MAX_CHARS : RESULT_MAX_CHARS));
-            return view;
-        }
-
-        /** 子任务记录按执行轮次与 id 稳定排序（并行完成顺序不定，提示词与产物需可复现）。 */
-        private List<TaskRecord> ordered() {
+        /** 已执行的全部子任务，按执行轮次与 id 稳定排序（并行完成顺序不定，提示词需可复现）。 */
+        private List<TaskRecord> executed() {
             return records.values().stream()
                     .sorted(Comparator.comparingInt(TaskRecord::round).thenComparing(TaskRecord::id))
                     .toList();
+        }
+
+        /**
+         * 子任务清单文本：每个子任务先一行「id 标题：完成或失败」，下一行起是它的结果（失败时是原因）；
+         * preview 时结果只取预览。
+         */
+        private static String tasksText(List<TaskRecord> tasks, boolean preview) {
+            if (tasks.isEmpty()) {
+                return NONE;
+            }
+            return tasks.stream()
+                    .map(r -> r.id() + " " + r.title() + "：" + (r.success() ? "完成" : "失败") + "\n"
+                            + clip(r.output(), preview ? PREVIEW_MAX_CHARS : RESULT_MAX_CHARS))
+                    .collect(Collectors.joining("\n\n"));
+        }
+
+        /** 子任务参数文本：每个参数一行「名称：值」；嵌套的对象与数组本身是结构化取值，保持 JSON 写法。 */
+        private static String argsText(Map<String, Object> args) {
+            if (args.isEmpty()) {
+                return NONE;
+            }
+            return args.entrySet().stream()
+                    .map(arg -> arg.getKey() + "：" + (arg.getValue() instanceof Map || arg.getValue() instanceof Collection
+                            ? toJson(arg.getValue()) : String.valueOf(arg.getValue())))
+                    .collect(Collectors.joining("\n"));
         }
 
         private static List<String> titles(List<SubTask> subtasks) {

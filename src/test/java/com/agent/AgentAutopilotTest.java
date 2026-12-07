@@ -5,12 +5,12 @@ import com.agent.contract.ChatEvent;
 import com.agent.model.ModelRef;
 import com.agent.model.Provider;
 import com.agent.model.ProviderType;
-import com.agent.pipeline.impl.SkillInjectInterceptor;
 import com.agent.serialize.JacksonConfig;
 import com.agent.skill.DefaultSkillManager;
 import com.agent.skill.Skill;
 import com.agent.skill.SkillProgress;
 import com.agent.skill.SkillResult;
+import com.agent.skill.SkillTool;
 import com.agent.workflow.AgentGraph;
 import com.agent.workflow.WorkflowEvent;
 import org.junit.jupiter.api.Test;
@@ -167,15 +167,19 @@ class AgentAutopilotTest {
                         .filter(body -> body.contains("执行子任务，只输出结果")).toList();
                 assertThat(executions).hasSize(2).noneMatch(AgentAutopilotTest::requestsJson);
                 // 整合走流式文本，不请求 JSON 模式
+                // 整合走流式文本：要求模型输出普通文本，不请求 JSON 模式；子任务结果以普通文本呈现
                 assertThat(requests.stream().filter(body -> body.contains("依据子任务结果完成主任务")).toList())
                         .singleElement().asString()
                         .contains("\"stream\":true")
-                        .doesNotContain("response_format");
-                // 有依赖的子任务在提示词里拿到上游结果
+                        .contains("普通文本，不要输出 JSON")
+                        .doesNotContain("response_format")
+                        .contains("子任务结果：\\nt1-1 列出竞品与定价：完成\\n" + SUBTASK_RESULT
+                                + "\\n\\nt1-2 给出定价建议：完成\\n" + SUBTASK_RESULT);
+                // 有依赖的子任务在提示词里以普通文本拿到上游结果，不被包成 JSON
                 assertThat(requests.stream().filter(body -> body.contains("子任务：给出定价建议")).toList())
                         .singleElement().asString()
-                        .contains("上游结果")
-                        .contains(SUBTASK_RESULT);
+                        .contains("上游结果：\\nt1-1 列出竞品与定价：完成\\n" + SUBTASK_RESULT)
+                        .doesNotContain("\"status\":");
             } finally {
                 agent.close();
             }
@@ -207,10 +211,24 @@ class AgentAutopilotTest {
     }
 
     @Test
-    void everyInternalModelInteractionLogsTheAutoLoadedSkills() throws InterruptedException {
-        try (LocalPlatform platform = platform()) {
+    void skillChosenBySemanticsIsLoggedWhenUsed() throws InterruptedException {
+        // 拆解按语义把子任务交给已注册技能 echo；标准、拆解、核验三个模型交互都不使用技能
+        try (LocalPlatform platform = LocalPlatform.start((streaming, body) -> {
+            if (body.contains("依据任务制定完成标准")) {
+                return LocalPlatform.Reply.chat("{\"criteria\":[\"拿到回声结果\"]}");
+            }
+            if (body.contains("拆解主任务为子任务")) {
+                return LocalPlatform.Reply.chat("{\"subtasks\":[{\"id\":\"t1-1\",\"title\":\"回声\",\"skill\":\"echo\","
+                        + "\"args\":{\"text\":\"你好\"},\"goals\":[1],\"dependsOn\":[]}]}");
+            }
+            if (body.contains("逐条判定标准是否被满足")) {
+                return LocalPlatform.Reply.chat("{\"checks\":[{\"goal\":1,\"satisfied\":true}]}");
+            }
+            return LocalPlatform.Reply.sse("回声结论");
+        })) {
+            EchoSkill echo = new EchoSkill();
             DefaultSkillManager manager = new DefaultSkillManager();
-            manager.register(new EchoSkill());
+            manager.register(echo);
             Agent agent = Agent.builder()
                     .registerProvider(Provider.builder("siliconflow", ProviderType.OPENAI_CHAT_COMPLETIONS)
                             .baseUrl(platform.baseUrl())
@@ -218,17 +236,22 @@ class AgentAutopilotTest {
                             .build())
                     .skillManager(manager)
                     .build();
-            try (LogCapture logs = new LogCapture(SkillInjectInterceptor.class)) {
+            try (LogCapture logs = new LogCapture(SkillTool.class)) {
                 AgentGraph graph = new AgentGraph(agent)
                         .start("question")
                         .autopilot(a -> a.model(ModelRef.of("siliconflow", MODEL)).input("question").output("answer"))
                         .end("answer");
-                graph.execute().input("question", TASK).output();
 
-                // 编排内部的每一次模型交互（标准、拆解、两个子任务、核验、整合）各打印一行
-                String line = "siliconflow:" + MODEL + " 自动加载技能：1 个（回显（echo））";
-                assertThat(platform.requests()).hasSize(6);
-                assertThat(logs.messages()).hasSize(6).containsOnly(line);
+                String result = graph.execute().input("question", "请回声一下").output();
+
+                assertThat(result).isEqualTo("回声结论");
+
+                // 执行技能子任务的那一刻打印，且只打印这一次；其余模型交互没有使用技能，不打印
+                assertThat(logs.messages()).containsExactly("使用技能：回显（echo）");
+                assertThat(echo.argsSeen).containsExactly(Map.of("text", "你好"));
+                // 技能工具在编排内部的每一次模型交互中都可用，模型可自行按语义调用
+                assertThat(platform.requests()).isNotEmpty()
+                        .allSatisfy(body -> assertThat(body).contains("\"name\":\"use_skill\""));
             } finally {
                 agent.close();
             }
@@ -243,15 +266,29 @@ class AgentAutopilotTest {
         }
     }
 
-    private record EchoSkill(String id, String name, String description) implements Skill {
+    private static final class EchoSkill implements Skill {
 
-        EchoSkill() {
-            this("echo", "回显", "原样返回");
+        final List<Map<String, Object>> argsSeen = new CopyOnWriteArrayList<>();
+
+        @Override
+        public String id() {
+            return "echo";
+        }
+
+        @Override
+        public String name() {
+            return "回显";
+        }
+
+        @Override
+        public String description() {
+            return "原样返回";
         }
 
         @Override
         public SkillResult execute(Map<String, Object> args, SkillProgress progress) {
-            return SkillResult.ok("ok");
+            argsSeen.add(args);
+            return SkillResult.ok("回声结果");
         }
     }
 }

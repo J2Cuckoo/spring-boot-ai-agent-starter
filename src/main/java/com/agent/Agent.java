@@ -19,8 +19,8 @@ import com.agent.pipeline.InterceptorChain;
 import com.agent.pipeline.InterceptorContext;
 import com.agent.pipeline.impl.MemoryInterceptor;
 import com.agent.pipeline.impl.RagInterceptor;
-import com.agent.pipeline.impl.SkillInjectInterceptor;
 import com.agent.skill.SkillManager;
+import com.agent.skill.SkillTool;
 import com.agent.rag.RagStore;
 import com.agent.resilience.ResilienceManager;
 import com.agent.tool.ToolExecutor;
@@ -72,22 +72,14 @@ public final class Agent implements AutoCloseable {
         if (rag != null && interceptors.stream().noneMatch(i -> i instanceof RagInterceptor)) {
             interceptors.add(new RagInterceptor(rag, config.ragTopK()));
         }
-        // 技能注入：Spring 装配显式提供拦截器；Builder 模式下有 SkillManager 时自动补齐已注册技能清单
+        // 技能：Builder 模式下配置了 SkillManager 时，已注册技能以 use_skill 工具提供给模型（模型按语义调用）
         SkillManager skills = config.skillManager();
-        if (skills != null && interceptors.stream().noneMatch(i -> i instanceof SkillInjectInterceptor)) {
-            // 已注册技能清单：一份文档覆盖全部技能，技能名随文档登记（每次交互打印自动加载的技能用）
-            List<String> names = new ArrayList<>();
-            List<String> entries = new ArrayList<>();
-            for (com.agent.skill.Skill skill : skills.all()) {
-                String heading = skill.name() + "（" + skill.id() + "）";
-                names.add(heading);
-                entries.add("## " + heading + "\n" + skill.description());
+        if (skills != null && interceptors.stream().noneMatch(i -> i instanceof SkillTool)) {
+            SkillTool skillTool = new SkillTool(List.of(), skills);
+            if (!skillTool.isEmpty()) {
+                registerTool(skillTool);
+                interceptors.add(skillTool);
             }
-            List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
-            if (!entries.isEmpty()) {
-                documents.add(new SkillInjectInterceptor.Document(names, String.join("\n\n", entries)));
-            }
-            interceptors.add(SkillInjectInterceptor.of(documents));
         }
         this.pipeline = new InterceptorChain(interceptors);
     }

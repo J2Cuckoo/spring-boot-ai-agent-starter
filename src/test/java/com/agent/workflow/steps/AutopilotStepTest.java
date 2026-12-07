@@ -1,11 +1,13 @@
 package com.agent.workflow.steps;
 
 import com.agent.Agent;
+import com.agent.LogCapture;
 import com.agent.contract.AgentException;
 import com.agent.contract.ChatEvent;
 import com.agent.skill.Skill;
 import com.agent.skill.SkillProgress;
 import com.agent.skill.SkillResult;
+import com.agent.skill.SkillTool;
 import com.agent.workflow.WorkflowContext;
 import com.agent.workflow.WorkflowEvent;
 import org.junit.jupiter.api.AfterEach;
@@ -182,6 +184,25 @@ class AutopilotStepTest {
     // ------------------------------------------------------------ 输出即结果
 
     @Test
+    void usingASkillIsLoggedWhenTheSubtaskRunsIt() {
+        RecordingSkill s1 = RecordingSkill.quick("search");
+        RecordingSkill s2 = RecordingSkill.quick("translate");
+        ScriptedModel model = new ScriptedModel()
+                .on(CRITERIA, CRITERIA_JSON)
+                .on(PLAN, PLAN_JSON)
+                .on(VERIFY, ALL_SATISFIED)
+                .on(SYNTHESIZE, RESULT);
+        WorkflowContext ctx = context();
+        try (LogCapture logs = new LogCapture(SkillTool.class)) {
+            execute(ctx, new AutopilotStep(agentWith(s1, s2), "openai:fast", "q", "out", 8, model));
+
+            // 拆解按语义选定的两个技能子任务：各在执行时打印一次；标准、拆解、核验、整合没有使用技能，不打印
+            assertThat(logs.messages()).containsExactlyInAnyOrder(
+                    "使用技能：search 技能（search）", "使用技能：translate 技能（translate）");
+        }
+    }
+
+    @Test
     void outputsSynthesizedResultAndStreamsItsTokens() {
         RecordingSkill s1 = RecordingSkill.quick("search");
         RecordingSkill s2 = RecordingSkill.quick("translate");
@@ -200,10 +221,13 @@ class AutopilotStepTest {
         assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
         assertThat(ctx.get("autopilot.criteria")).isEqualTo(List.of("拿到检索结果", "拿到译文"));
         assertThat(ctx.get("autopilot.results")).isEqualTo(Map.of("t1-1", "search 完成", "t1-2", "translate 完成"));
-        // 整合提示词带主任务与全部子任务的完整结果；标准全部满足时不带缺口说明
-        assertThat(model.promptContaining(SYNTHESIZE))
-                .contains("主任务：主任务").contains("search 完成").contains("translate 完成")
-                .doesNotContain("尚未满足");
+        // 整合提示词带主任务与全部子任务的完整结果（普通文本）；标准全部满足时不带缺口说明
+        assertThat(model.promptContaining(SYNTHESIZE)).isEqualTo(
+                "依据子任务结果完成主任务，只输出最终结果（普通文本，不要输出 JSON）。\n"
+                + "主任务：主任务\n"
+                + "子任务结果：\n"
+                + "t1-1 搜索：完成\nsearch 完成\n\n"
+                + "t1-2 翻译：完成\ntranslate 完成");
         // 标准解析、拆解、核验、整合各调用一次
         assertThat(model.promptsContaining(CRITERIA)).hasSize(1);
         assertThat(model.promptsContaining(PLAN)).hasSize(1);
@@ -223,6 +247,47 @@ class AutopilotStepTest {
         assertThat(summaries.subList(4, 6)).containsExactly(
                 "第 1 轮核验完成，标准满足 2/2",
                 "编排完成：标准满足 2/2，共执行 2 个子任务");
+    }
+
+    @Test
+    void promptDataIsPlainTextAndOnlyStructuredStagesAskForJson() {
+        RecordingSkill first = RecordingSkill.quick("first");
+        ScriptedModel model = new ScriptedModel()
+                .on(CRITERIA, "{\"criteria\":[\"拿到检索结果\"]}")
+                .on(PLAN, """
+                        {"subtasks":[
+                          {"id":"t1-1","title":"第一步","skill":"first","args":{},"goals":[1],"dependsOn":[]},
+                          {"id":"t1-2","title":"第二步","skill":"","args":{"格式":"表格","范围":[1,2]},"goals":[1],"dependsOn":["t1-1"]}]}
+                        """)
+                .on(VERIFY, "{\"checks\":[{\"goal\":1,\"satisfied\":true}]}")
+                .on(EXECUTE, "第二步结果")
+                .on(SYNTHESIZE, RESULT);
+        execute(context(), new AutopilotStep(agentWith(first), "openai:fast", "q", "out", 8, model));
+
+        // 拆解提示词：技能清单、未满足标准、已执行子任务逐行呈现
+        assertThat(model.promptContaining(PLAN)).contains(
+                "技能清单：\n- first：first 技能——测试技能 first\n"
+                        + "未满足标准：\n1. 拿到检索结果\n"
+                        + "已执行子任务：\n（无）\n"
+                        + "主任务：\n主任务");
+        // 执行提示词：参数与上游结果逐行呈现；嵌套的数组本身是结构化取值，保持 JSON 写法
+        assertThat(model.promptContaining(EXECUTE)).isEqualTo(
+                "执行子任务，只输出结果（普通文本，不要输出 JSON）。\n"
+                        + "主任务：主任务\n"
+                        + "子任务：第二步\n"
+                        + "参数：\n格式：表格\n范围：[1,2]\n"
+                        + "上游结果：\nt1-1 第一步：完成\nfirst 完成");
+        // 核验提示词：待判定标准与子任务结果逐行呈现
+        assertThat(model.promptContaining(VERIFY)).isEqualTo(
+                "逐条判定标准是否被满足，仅依据子任务结果判定；依据不足判false。\n"
+                        + "输出JSON：{\"checks\":[{\"goal\":标准序号,\"satisfied\":true或false}]}\n"
+                        + "待判定标准：\n1. 拿到检索结果\n"
+                        + "子任务结果：\nt1-1 第一步：完成\nfirst 完成\n\nt1-2 第二步：完成\n第二步结果");
+        // 子任务结果没有被包成 JSON 数据；要求模型输出 JSON 的只有必须解析结构的标准、拆解、核验三个环节
+        assertThat(model.prompts).allSatisfy(prompt -> assertThat(prompt)
+                .doesNotContain("\"status\":").doesNotContain("\"output\":")
+                .doesNotContain("\"criterion\":").doesNotContain("\"description\":"));
+        assertThat(model.prompts.stream().filter(prompt -> prompt.contains("输出JSON：")).count()).isEqualTo(3);
     }
 
     @Test
@@ -256,12 +321,12 @@ class AutopilotStepTest {
         WorkflowContext ctx = context();
         List<WorkflowEvent> events = execute(ctx, new AutopilotStep(agentWith(skill), "openai:fast", "q", "out", 2, model));
 
-        // 第二轮拆解携带未满足标准与第一轮执行记录（数据为 JSON）
+        // 第二轮拆解携带未满足标准与第一轮执行记录（普通文本）
         List<String> plans = model.promptsContaining(PLAN);
         assertThat(plans).hasSize(2);
         assertThat(plans.get(1))
-                .contains("{\"goal\":1,\"criterion\":\"结果必须包含三个数据源\"}")
-                .contains("{\"id\":\"t1-1\",\"title\":\"搜索\",\"status\":\"success\"");
+                .contains("未满足标准：\n1. 结果必须包含三个数据源\n")
+                .contains("已执行子任务：\nt1-1 搜索：完成\nsearch 完成\n");
         // 轮数耗尽：仍整合输出并说明缺口，完成标记为 false
         assertThat(ctx.get("out")).isEqualTo("基于已有结果的结论");
         assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
@@ -314,13 +379,11 @@ class AutopilotStepTest {
         // 技能子任务经 upstream 参数拿到依赖结果
         assertThat(second.argsSeen.get(0)).containsEntry("upstream", Map.of("t1-1", "first 完成"));
         assertThat(first.argsSeen.get(0)).doesNotContainKey("upstream");
-        // 模型子任务在提示词里拿到主任务、自身参数与依赖结果
-        assertThat(model.promptContaining(EXECUTE))
-                .contains("主任务：主任务")
-                .contains("子任务：汇总")
-                .contains("{\"格式\":\"表格\"}")
-                .contains("first 完成")
-                .contains("second 看到了上游");
+        // 模型子任务在提示词里拿到主任务、自身参数与依赖结果（均为普通文本）
+        assertThat(model.promptContaining(EXECUTE)).isEqualTo(
+                "执行子任务，只输出结果（普通文本，不要输出 JSON）。\n"
+                        + "主任务：主任务\n子任务：汇总\n参数：\n格式：表格\n"
+                        + "上游结果：\nt1-1 第一步：完成\nfirst 完成\n\nt1-2 第二步：完成\nsecond 看到了上游");
         assertThat(ctx.get("out")).isEqualTo(RESULT);
     }
 
@@ -400,10 +463,11 @@ class AutopilotStepTest {
         assertThat(results(ctx)).containsEntry("t1-1", "失败：异常: boom").containsEntry("t1-2", "fine 完成");
         assertThat(ctx.get("autopilot.result.t1-1")).isEqualTo("异常: boom");
         assertThat(summaries(events)).contains("子任务「坏任务」失败：异常: boom", "子任务「好任务」完成：fine 完成");
+        // 回灌给下一轮拆解与整合的执行记录：失败项标明失败并带原因
         assertThat(model.promptsContaining(PLAN).get(1))
-                .contains("\"title\":\"坏任务\",\"status\":\"failed\",\"output\":\"异常: boom\"")
-                .contains("\"title\":\"好任务\",\"status\":\"success\"");
-        assertThat(model.promptContaining(SYNTHESIZE)).contains("异常: boom").contains("fine 完成");
+                .contains("已执行子任务：\nt1-1 坏任务：失败\n异常: boom\n\nt1-2 好任务：完成\nfine 完成\n");
+        assertThat(model.promptContaining(SYNTHESIZE)).contains(
+                "子任务结果：\nt1-1 坏任务：失败\n异常: boom\n\nt1-2 好任务：完成\nfine 完成");
     }
 
     @Test

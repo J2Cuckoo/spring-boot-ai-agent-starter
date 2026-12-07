@@ -1,25 +1,22 @@
 package com.agent.workflow;
 
-import com.agent.model.ModelConfig;
 import com.agent.output.AgentFile;
 import com.agent.output.AgentFileRef;
 import com.agent.output.AgentJsonSchema;
 import com.agent.output.Conversation;
 import com.agent.output.JsonOutputException;
-import com.agent.output.ResponseEnvelope;
 import com.agent.output.ResponseFileWriter;
 import com.agent.serialize.JacksonConfig;
 
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
  * 一次工作流执行：与 Agent 单次调用同一输出规范，四种终结方式互斥。
  * <pre>{@code
- * graph.execute().input("question", "问题").output();                       // 字符串
- * graph.execute().input("question", "问题").output(Report.class);           // JSON（失败自动纠偏一次）
- * graph.execute().input("question", "问题").output(AgentFileRef.of(".", "r.json"));  // 响应信封文件
+ * graph.execute().input("question", "问题").output();                       // 文本（不指定格式时的默认）
+ * graph.execute().input("question", "问题").output(Report.class);           // JSON（指定了才输出 JSON）
+ * graph.execute().input("question", "问题").output(AgentFileRef.of(".", "r.txt"));   // 文件：结果文本直接写入
  * graph.execute().input("question", "问题")
  *         .stream().subscribe(e -> ...).output();                          // 流式事件
  * }</pre>
@@ -76,20 +73,10 @@ public final class GraphExecution {
         }
     }
 
-    /** 文件终结：以响应信封格式写文件（与 {@code conversation.write(AgentFileRef)} 同一结构），返回元数据。 */
+    /** 文件终结：把链路最终内容以普通文本直接写入文件（与 {@code conversation.write(AgentFileRef)} 一致），返回元数据。 */
     public AgentFile output(AgentFileRef fileRef) {
         Object content = runOutput();
-        com.agent.Agent agent = graph.agentRef();
-        String model = "default";
-        String provider = "default";
-        String ref = agent.config().defaultModel();
-        if (ref != null && !ref.isBlank()) {
-            ModelConfig mc = agent.config().registry().resolve(ref);
-            model = mc.ref();
-            provider = mc.provider();
-        }
-        return new ResponseFileWriter().write(fileRef, new ResponseEnvelope(
-                "text", model, provider, content, null, null, "stop", Instant.now().toString()));
+        return new ResponseFileWriter().write(fileRef, content == null ? "" : content.toString());
     }
 
     /** 进入流式订阅阶段：{@code .stream().subscribe(回调).output()}——

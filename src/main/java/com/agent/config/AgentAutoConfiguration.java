@@ -19,14 +19,13 @@ import com.agent.pipeline.impl.HumanizeInterceptor;
 import com.agent.pipeline.impl.LoggingInterceptor;
 import com.agent.pipeline.impl.RateLimitInterceptor;
 import com.agent.pipeline.impl.RetryInterceptor;
-import com.agent.pipeline.impl.SkillInjectInterceptor;
 import com.agent.pipeline.impl.TimeoutInterceptor;
 import com.agent.rag.RagStore;
 import com.agent.resilience.ResilienceConfig;
 import com.agent.resilience.ResilienceManager;
 import com.agent.skill.DefaultSkillManager;
-import com.agent.skill.Skill;
 import com.agent.skill.SkillManager;
+import com.agent.skill.SkillTool;
 import com.agent.transport.NettyHttpConfig;
 import com.agent.transport.NettyHttpClient;
 import com.agent.util.AgentHolder;
@@ -314,33 +313,25 @@ public class AgentAutoConfiguration {
         return new DefaultSkillManager();
     }
 
+    /**
+     * 技能工具：启动时加载全部技能（宿主配置路径与 classpath 的 skill.md、已注册技能），
+     * 以 use_skill 工具提供给模型，由模型在交互中按语义自行使用。
+     */
     @Bean
     @ConditionalOnMissingBean
-    public SkillInjectInterceptor skillInjectInterceptor(AgentProperties props, SkillManager skillManager) {
-        List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
+    public SkillTool skillTool(AgentProperties props, SkillManager skillManager) {
+        List<SkillTool.Document> documents = new ArrayList<>();
         // 1) 宿主配置的路径（文件或目录，目录下扫描 *.skill.md）
         documents.addAll(loadHostSkillPaths(props.getSkills().getPaths()));
         // 2) 宿主 classpath 的 skills/*.skill.md（SDK 不内置任何 skill.md）
         documents.addAll(loadClasspathSkillDocs());
-        // 3) 已注册技能（宿主 @Bean 或 SPI 注册）的清单：一份文档覆盖全部已注册技能
-        if (props.getSkills().isIncludeRegistry()) {
-            List<String> names = new ArrayList<>();
-            List<String> entries = new ArrayList<>();
-            for (Skill skill : skillManager.all()) {
-                String heading = skill.name() + "（" + skill.id() + "）";
-                names.add(heading);
-                entries.add("## " + heading + "\n" + skill.description());
-            }
-            if (!entries.isEmpty()) {
-                documents.add(new SkillInjectInterceptor.Document(names, String.join("\n\n", entries)));
-            }
-        }
-        return SkillInjectInterceptor.of(documents);
+        // 3) 已注册技能（宿主 @Bean 或 SPI 注册）：include-registry=true 时同样提供给模型按语义调用
+        return new SkillTool(documents, props.getSkills().isIncludeRegistry() ? skillManager : null);
     }
 
     /** 宿主 skill.md 路径加载：文件直读，目录扫描 *.skill.md；缺失路径跳过并告警。 */
-    private List<SkillInjectInterceptor.Document> loadHostSkillPaths(List<String> paths) {
-        List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
+    private List<SkillTool.Document> loadHostSkillPaths(List<String> paths) {
+        List<SkillTool.Document> documents = new ArrayList<>();
         if (paths == null) {
             return documents;
         }
@@ -357,12 +348,12 @@ public class AgentAutoConfiguration {
                     try (var stream = java.nio.file.Files.list(path)) {
                         stream.filter(f -> f.toString().endsWith(".skill.md"))
                                 .sorted()
-                                .forEach(f -> readFileOrNull(f).ifPresent(content ->
-                                        documents.add(skillDocument(f.getFileName().toString(), content))));
+                                .forEach(f -> readFileOrNull(f)
+                                        .ifPresent(content -> addSkill(documents, f.getFileName().toString(), content)));
                     }
                 } else {
-                    readFileOrNull(path).ifPresent(content ->
-                            documents.add(skillDocument(path.getFileName().toString(), content)));
+                    readFileOrNull(path)
+                            .ifPresent(content -> addSkill(documents, path.getFileName().toString(), content));
                 }
             } catch (Exception e) {
                 log.warn("skill.md 加载失败（跳过）: {} -> {}", p, e.getMessage());
@@ -371,11 +362,28 @@ public class AgentAutoConfiguration {
         return documents;
     }
 
-    /** skill.md 文档：技能名取文件名（去掉 .skill.md 后缀）。 */
-    private static SkillInjectInterceptor.Document skillDocument(String fileName, String content) {
-        String name = fileName.endsWith(".skill.md")
-                ? fileName.substring(0, fileName.length() - ".skill.md".length()) : fileName;
-        return SkillInjectInterceptor.Document.of(name, content);
+    private List<SkillTool.Document> loadClasspathSkillDocs() {
+        List<SkillTool.Document> documents = new ArrayList<>();
+        try {
+            var resources = new PathMatchingResourcePatternResolver()
+                    .getResources("classpath*:skills/*.skill.md");
+            for (var res : resources) {
+                try (var in = res.getInputStream()) {
+                    addSkill(documents, res.getFilename(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception e) {
+            log.debug("classpath skill.md 加载失败（跳过）: {}", e.getMessage());
+        }
+        return documents;
+    }
+
+    /** 读入一份 skill.md；空内容的文件不构成技能，跳过。 */
+    private static void addSkill(List<SkillTool.Document> documents, String fileName, String content) {
+        SkillTool.Document document = SkillTool.Document.of(fileName, content);
+        if (document != null) {
+            documents.add(document);
+        }
     }
 
     private java.util.Optional<String> readFileOrNull(java.nio.file.Path file) {
@@ -384,23 +392,6 @@ public class AgentAutoConfiguration {
         } catch (Exception e) {
             return java.util.Optional.empty();
         }
-    }
-
-    private List<SkillInjectInterceptor.Document> loadClasspathSkillDocs() {
-        List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
-        try {
-            var resources = new PathMatchingResourcePatternResolver()
-                    .getResources("classpath*:skills/*.skill.md");
-            for (var res : resources) {
-                try (var in = res.getInputStream()) {
-                    documents.add(skillDocument(res.getFilename(),
-                            new String(in.readAllBytes(), StandardCharsets.UTF_8)));
-                }
-            }
-        } catch (Exception e) {
-            log.debug("classpath skill.md 加载失败（跳过）: {}", e.getMessage());
-        }
-        return documents;
     }
 
     // ------------------------------------------------------------ 向量化（RAG 前置）
@@ -494,7 +485,7 @@ public class AgentAutoConfiguration {
     public Agent agent(AgentProperties props, ModelRegistry modelRegistry, ResilienceManager resilience,
                        SkillManager skillManager, ObjectProvider<MemoryStore> memoryStores,
                        ObjectProvider<MemoryConsolidator> consolidators, ObjectProvider<RagStore> ragStores,
-                       ObjectProvider<SkillInjectInterceptor> skillInject,
+                       ObjectProvider<SkillTool> skillTool,
                        ObjectProvider<HumanizeInterceptor> humanize,
                        ObjectProvider<RateLimitInterceptor> rateLimit,
                        ObjectProvider<RetryInterceptor> retry,
@@ -537,13 +528,18 @@ public class AgentAutoConfiguration {
         rateLimit.ifAvailable(interceptors::add);
         retry.ifAvailable(interceptors::add);
         timeout.ifAvailable(interceptors::add);
-        skillInject.ifAvailable(interceptors::add);
         customInterceptors.orderedStream().forEach(interceptors::add);
         humanize.ifAvailable(interceptors::add);
         interceptors.forEach(builder::addInterceptor);
 
-        // 声明式工具：自动收集所有 Tool Bean，无需 @PostConstruct 手动注册
-        toolBeans.orderedStream().forEach(builder::tool);
+        // 声明式工具：自动收集所有 Tool Bean，无需 @PostConstruct 手动注册（技能工具单独处理）
+        toolBeans.orderedStream().filter(tool -> !(tool instanceof SkillTool)).forEach(builder::tool);
+        // 技能：启动时已全部加载；加载了技能才提供给模型（清单注入 + 模型按语义调用），没有技能时不占任何位置
+        skillTool.ifAvailable(tool -> {
+            if (!tool.isEmpty()) {
+                builder.tool(tool).addInterceptor(tool);
+            }
+        });
 
         Agent agent = builder.build();
         holder.set(agent);

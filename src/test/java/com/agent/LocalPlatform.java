@@ -65,6 +65,36 @@ final class LocalPlatform implements AutoCloseable {
                     .append("data: [DONE]\n\n");
             return new Reply(200, "text/event-stream", body.toString());
         }
+
+        /** 非流式：发起一次工具调用（模型决定使用某工具/技能）。 */
+        static Reply toolCall(String callId, String name, String argumentsJson) {
+            ObjectNode root = JacksonConfig.mapper().createObjectNode();
+            ObjectNode choice = root.putArray("choices").addObject();
+            choice.put("index", 0);
+            ObjectNode message = choice.putObject("message");
+            message.put("role", "assistant");
+            message.putNull("content");
+            toolCallNode(message.putArray("tool_calls").addObject(), callId, name, argumentsJson);
+            choice.put("finish_reason", "tool_calls");
+            return new Reply(200, "application/json", root.toString());
+        }
+
+        /** 流式：以增量帧发起一次工具调用，以 finish_reason 与 [DONE] 收尾。 */
+        static Reply toolCallStream(String callId, String name, String argumentsJson) {
+            ObjectNode frame = JacksonConfig.mapper().createObjectNode();
+            toolCallNode(frame.putArray("choices").addObject().put("index", 0)
+                    .putObject("delta").putArray("tool_calls").addObject(), callId, name, argumentsJson);
+            return new Reply(200, "text/event-stream", "data: " + frame + "\n\n"
+                    + "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+                    + "data: [DONE]\n\n");
+        }
+
+        private static void toolCallNode(ObjectNode call, String callId, String name, String argumentsJson) {
+            call.put("index", 0);
+            call.put("id", callId);
+            call.put("type", "function");
+            call.putObject("function").put("name", name).put("arguments", argumentsJson);
+        }
     }
 
     /** 应答脚本：入参为是否流式请求与请求体。 */
