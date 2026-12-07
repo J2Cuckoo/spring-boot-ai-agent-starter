@@ -42,6 +42,11 @@ final class LocalPlatform implements AutoCloseable {
             return new Reply(404, "application/json", body);
         }
 
+        /** 请求被平台拒绝（400），如模型不支持某项请求能力。 */
+        static Reply badRequest(String body) {
+            return new Reply(400, "application/json", body);
+        }
+
         /** 非流式 chat.completion：单条 assistant 消息。 */
         static Reply chat(String content) {
             ObjectNode root = JacksonConfig.mapper().createObjectNode();

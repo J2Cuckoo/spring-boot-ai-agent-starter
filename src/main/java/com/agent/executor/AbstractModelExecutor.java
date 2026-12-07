@@ -34,6 +34,8 @@ public abstract class AbstractModelExecutor {
     protected final NettyHttpClient http;
     protected final ResilienceManager resilience;
     protected final ToolExecutor tools;
+    /** 平台回报过的模型能力限制（不支持工具调用 / JSON 输出模式的模型），按模型记忆。 */
+    private final ModelLimitations limitations = new ModelLimitations();
 
     protected AbstractModelExecutor(NettyHttpClient http, ResilienceManager resilience, ToolExecutor tools) {
         this.http = http;
@@ -43,23 +45,36 @@ public abstract class AbstractModelExecutor {
 
     protected abstract ProtocolAdapter adapter();
 
+    /** 本执行器已记录的模型能力限制：门面在组装请求前据此去掉该模型不支持的请求能力。 */
+    public ModelLimitations limitations() {
+        return limitations;
+    }
+
     public Flux<ChatEvent> execute(Provider provider, ModelConfig model, ChatRequest request,
                                    InterceptorContext ctx, InterceptorChain pipeline) {
         boolean stream = Boolean.TRUE.equals(request.stream());
         // 拦截器只跑一次；容错（重试/熔断/超时）下沉到单次远端调用——
-        // 网络重试不重跑拦截器（RAG/记忆不重复检索写入），也不重复执行已执行的工具副作用
-        return pipeline.before(request, ctx)
-                .flatMapMany(prepared ->
-                        pipeline.after(withToolLoop(provider, model, prepared, stream, 0), ctx));
+        // 网络重试不重跑拦截器（RAG/记忆不重复检索写入），也不重复执行已执行的工具副作用。
+        // 唯一例外：平台首次回报该模型不支持工具调用时，用去掉工具的原始请求重新走一遍前置拦截
+        //（技能清单这类依赖工具的注入不再发生），仅此一次
+        Flux<ChatEvent> run = pipeline.before(request, ctx)
+                .flatMapMany(prepared -> withToolLoop(provider, model, prepared, stream, 0,
+                        () -> pipeline.before(limitations.apply(model.ref(), request), ctx)));
+        return pipeline.after(run, ctx);
     }
 
-    private Flux<ChatEvent> withToolLoop(Provider p, ModelConfig m, ChatRequest req, boolean stream, int depth) {
-        if (depth >= MAX_TOOL_DEPTH || tools.isEmpty() || req.tools().isEmpty()) {
-            return guardedRemote(m, callRemote(p, m, req, stream));
+    /**
+     * @param rebuild 该模型不支持工具调用时的请求重建：产出去掉工具后的请求（首轮从原始请求重新走前置拦截）
+     */
+    private Flux<ChatEvent> withToolLoop(Provider p, ModelConfig m, ChatRequest req, boolean stream, int depth,
+                                         java.util.function.Supplier<Mono<ChatRequest>> rebuild) {
+        ChatRequest effective = limitations.apply(m.ref(), req);
+        if (depth >= MAX_TOOL_DEPTH || tools.isEmpty() || effective.tools().isEmpty()) {
+            return guardedRemote(m, callRemote(p, m, effective, stream, rebuild));
         }
         return Flux.defer(() -> {
             List<ToolCall> pending = new CopyOnWriteArrayList<>();
-            Flux<ChatEvent> pass = guardedRemote(m, callRemote(p, m, req, stream))
+            Flux<ChatEvent> pass = guardedRemote(m, callRemote(p, m, effective, stream, rebuild))
                     .doOnNext(e -> {
                         if (e instanceof ChatEvent.ToolCallCompleteEvent t) {
                             pending.add(new ToolCall(t.id(), t.name(), t.arguments()));
@@ -69,9 +84,10 @@ public abstract class AbstractModelExecutor {
                 if (pending.isEmpty()) {
                     return Flux.empty();
                 }
-                return Mono.fromCallable(() -> appendToolResults(req, pending))
+                return Mono.fromCallable(() -> appendToolResults(effective, pending))
                         .subscribeOn(com.agent.util.SdkSchedulers.io())
-                        .flatMapMany(next -> withToolLoop(p, m, next, stream, depth + 1));
+                        .flatMapMany(next -> withToolLoop(p, m, next, stream, depth + 1,
+                                () -> Mono.just(limitations.apply(m.ref(), next))));
             }));
         });
     }
@@ -107,7 +123,8 @@ public abstract class AbstractModelExecutor {
                 .orElse(null);
     }
 
-    private Flux<ChatEvent> callRemote(Provider p, ModelConfig m, ChatRequest req, boolean stream) {
+    private Flux<ChatEvent> callRemote(Provider p, ModelConfig m, ChatRequest req, boolean stream,
+                                       java.util.function.Supplier<Mono<ChatRequest>> rebuild) {
         return Flux.defer(() -> {
             ProtocolAdapter adapter = adapter();
             HttpRequestSpec spec = adapter.buildRequest(p, m, req, stream);
@@ -119,7 +136,13 @@ public abstract class AbstractModelExecutor {
                     : http.execute(spec)
                         .publishOn(com.agent.util.SdkSchedulers.io())
                         .flatMapMany(adapter::parseResponse);
-            return ensureDone(events);
+            // 平台回报「该模型不支持工具调用 / JSON 输出模式」：按模型记住，立即去掉该项能力重发这一次请求。
+            // 发生在任何工具执行之前，不产生副作用；其余错误照常上抛
+            return ensureDone(events).onErrorResume(e -> switch (limitations.record(m.ref(), e)) {
+                case TOOLS -> rebuild.get().flatMapMany(clean -> callRemote(p, m, clean, stream, rebuild));
+                case JSON_MODE -> callRemote(p, m, limitations.apply(m.ref(), req), stream, rebuild);
+                case NONE -> Flux.<ChatEvent>error(e);
+            });
         });
     }
 

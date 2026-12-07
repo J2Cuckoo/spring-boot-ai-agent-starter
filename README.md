@@ -33,14 +33,14 @@
 <dependency>
     <groupId>io.github.j2cuckoo</groupId>
     <artifactId>spring-boot-ai-agent-starter</artifactId>
-    <version>2.4.4</version>
+    <version>2.4.6</version>
 </dependency>
 ```
 
 Gradle：
 
 ```groovy
-implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.4'
+implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.6'
 ```
 ### 1.3 可选依赖
 
@@ -298,6 +298,8 @@ Weather w = agent.chat("北京今天天气").write(Weather.class);
 
 `desc` 必填，描述字段含义；`format` 可选，约束内容格式（时间、编号等）。Map、集合、基本类型等没有字段的目标不受此限制。
 
+平台回报该模型不支持 JSON 输出模式（`response_format`）时，SDK 自动改为不再请求 JSON 输出模式、只由提示词约束 JSON 输出，同一次调用内重发成功；该模型的后续请求同样不再带 `response_format`。不打印日志。
+
 ### 4.4 RAG 与记忆的单次调用参数
 
 在 `.chat` 与 `.write` 之间可以对单次调用单独设置 RAG 和记忆参数（前提是全局已装配对应拦截器）：
@@ -358,6 +360,10 @@ public class WeatherService {
 ```
 
 工具加载规则：**任何模型交互默认自动加载全部注册工具，由模型自行选择调用**；指定工具时只加载指定项。此规则覆盖一切模型调用路径——普通对话、工作流流转节点、AI 门禁、裁判对抗、自主编排、记忆整理、JSON 纠偏等内部模型调用同样自动加载工具与技能（技能即 `use_skill` 工具，见 4.9）。
+
+模型不支持工具调用时，直接请求模型：平台回报该模型不支持（如硅基流动的 `Function call is not supported for this model`，HTTP 400）后，SDK 按模型记住，同一次调用内改为不带工具直接请求（技能清单这类依赖工具的注入也不发生）；该模型的后续请求从组装起就不带工具。不需要任何配置，也不打印日志。
+
+不支持工具调用的模型上用不了工具，也用不了技能（技能靠 `use_skill` 工具调用）；要用技能请换支持工具调用的模型。
 
 ```java
 String result = agent.chat("北京今天天气怎么样").write();                  // 默认：自动加载全部工具
@@ -480,6 +486,7 @@ ragStore.index("doc-1", "要检索的文档内容……");
 - `include-registry` 默认 true：已注册技能同样提供给模型；设为 false 时模型只能使用 skill.md 技能。
 - 自主编排（4.10）里，拆解按语义选定的技能子任务在执行时同样打印 `使用技能：X`。
 - 非 Spring 环境（Builder）配置 `.skillManager(...)` 时，已注册技能同样以 `use_skill` 提供给模型（见第 5 节）。
+- 模型不支持工具调用时，技能在该模型上不可用：平台回报后 SDK 自动去掉工具并按模型记住（见 4.5），之后也不再注入技能清单。
 
 ### 4.10 工作流定义与执行分离（AgentGraph）
 
@@ -859,6 +866,7 @@ spring:
 - 不指定格式时永远默认普通文本：只有显式指定（`write(Class)` / `output(Class)`）才输出 JSON，显式指定流式或写文件才得到对应形态；写文件写入的是结果文本本身。SDK 内部的模型调用与喂给模型的数据同样默认普通文本。
 - 模型免注册：provider 配置了端点与 key，其下任意模型都可直接按真实名引用；模型是否存在由平台判定，不存在时调用报 `MODEL_NOT_FOUND`。
 - 技能加载与使用分离：启动时全部加载；模型交互中由模型按语义调用使用，使用的那一刻打印 `使用技能：X`，不用不打印。
+- 模型能力由平台判定，SDK 不维护能力清单也不需要配置：平台回报模型不存在时调用报 `MODEL_NOT_FOUND`；平台回报模型不支持工具调用 / JSON 输出模式时，按模型记住并直接改为不带该项能力请求，调用照常成功，不打印日志。
 - 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 用 `autopilot` 意图节点自动编排执行。
 - 线程模型全局统一：网络 IO 全程在 Netty EventLoop（纯非阻塞，SSE 帧零拷贝切分、背压由 request(n) 驱动）；协议 JSON 解析与事件组装、记忆 Redis 读写、RAG 检索、工具执行、模型阻塞等待全部在 SDK 专属 `SdkSchedulers` IO 线程池（与宿主线程池完全隔离，不使用虚拟线程）。三层互不占用：网络线程不会被业务解析占满，业务也不阻塞在网络上。可用系统属性 `agent.io.threads`、`agent.io.queue` 调整。
 - 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `@AgentTool` 注解（`Tool` 接口保留兼容）。

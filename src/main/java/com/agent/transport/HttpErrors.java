@@ -7,7 +7,9 @@ import java.util.regex.Pattern;
 
 /**
  * HTTP 错误响应归一化（流式与非流式共用）：429 → RATE_LIMITED，5xx → MODEL_ERROR，其余 4xx → BAD_REQUEST。
- * 平台回报模型不存在时归为 MODEL_NOT_FOUND（不重试），调用方无需自行解读响应体。
+ * 平台回报模型不存在时归为 MODEL_NOT_FOUND（不重试），调用方无需自行解读响应体；
+ * 平台回报「该模型不支持工具调用 / JSON 输出模式」时可据此识别，去掉对应能力重发即可
+ * （见 {@link #isToolsUnsupported} / {@link #isJsonModeUnsupported}）。
  */
 public final class HttpErrors {
 
@@ -21,6 +23,18 @@ public final class HttpErrors {
                     + "|(not[ _-]*(found|exist)).{0,40}model"
                     + "|模型.{0,20}(不存在|未找到)");
 
+    /** 平台回报「该模型不支持工具调用」的常见措辞（硅基流动：Function call is not supported for this model）。 */
+    private static final Pattern TOOLS_UNSUPPORTED = Pattern.compile(
+            "(?i)(function[\\s_-]*call(?:ing)?|tool[\\s_-]*(?:call(?:ing)?|use)?|tools|functions)"
+                    + "[^.;\\n]{0,40}(not\\s*supported|unsupported|不支持)"
+                    + "|不支持[^.;\\n]{0,20}(?:function|tool|工具|函数)");
+
+    /** 平台回报「该模型不支持 JSON 输出模式」的常见措辞。 */
+    private static final Pattern JSON_MODE_UNSUPPORTED = Pattern.compile(
+            "(?i)(response[\\s_-]*format|json[\\s_-]*object|json[\\s_-]*mode)"
+                    + "[^.;\\n]{0,60}(not\\s*supported|unsupported|不支持|not\\s*allowed|invalid)"
+                    + "|不支持[^.;\\n]{0,20}(?:response[\\s_-]*format|json)");
+
     private HttpErrors() {
     }
 
@@ -33,6 +47,21 @@ public final class HttpErrors {
         String code = status == 429 ? ErrorCodes.RATE_LIMITED
                 : status >= 500 ? ErrorCodes.MODEL_ERROR : ErrorCodes.BAD_REQUEST;
         return new AgentException(code, "HTTP " + status + ": " + clip(detail), retryable);
+    }
+
+    /** 平台是否回报「该模型不支持工具调用」（请求被 4xx 拒绝）：去掉 tools 后重发即可。 */
+    public static boolean isToolsUnsupported(Throwable error) {
+        return rejectedAs(error, TOOLS_UNSUPPORTED);
+    }
+
+    /** 平台是否回报「该模型不支持 JSON 输出模式」（请求被 4xx 拒绝）：去掉 response_format 后重发即可。 */
+    public static boolean isJsonModeUnsupported(Throwable error) {
+        return rejectedAs(error, JSON_MODE_UNSUPPORTED);
+    }
+
+    private static boolean rejectedAs(Throwable error, Pattern wording) {
+        return error instanceof AgentException ae && ErrorCodes.BAD_REQUEST.equals(ae.code())
+                && ae.getMessage() != null && wording.matcher(ae.getMessage()).find();
     }
 
     private static String clip(String s) {

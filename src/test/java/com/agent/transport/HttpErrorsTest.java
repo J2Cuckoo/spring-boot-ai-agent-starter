@@ -4,6 +4,8 @@ import com.agent.contract.AgentException;
 import com.agent.contract.ErrorCodes;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class HttpErrorsTest {
@@ -48,6 +50,38 @@ class HttpErrorsTest {
         assertHttp(HttpErrors.of(429, "{\"error\":{\"message\":\"rate limited\"}}"), ErrorCodes.RATE_LIMITED, true);
         // 5xx 即使带同措辞也是服务端错误（可重试），不归为模型不存在
         assertHttp(HttpErrors.of(503, "model not found"), ErrorCodes.MODEL_ERROR, true);
+    }
+
+    @Test
+    void unsupportedRequestFeaturesAreRecognized() {
+        // 硅基流动：模型不支持工具调用（真实回报原文）
+        AgentException noTools = HttpErrors.of(400,
+                "{\"code\":20037,\"message\":\"Function call is not supported for this model.\",\"data\":null}");
+        assertThat(HttpErrors.isToolsUnsupported(noTools)).isTrue();
+        assertThat(HttpErrors.isJsonModeUnsupported(noTools)).isFalse();
+        // 其他平台对同一情况的措辞
+        for (String body : List.of(
+                "{\"error\":{\"message\":\"Invalid parameter: functions is not supported for this model.\"}}",
+                "{\"error\":{\"message\":\"当前模型不支持 Function Call\"}}",
+                "{\"error\":{\"message\":\"tool calling is unsupported for this model\"}}")) {
+            assertThat(HttpErrors.isToolsUnsupported(HttpErrors.of(400, body))).as(body).isTrue();
+        }
+        // 模型不支持 JSON 输出模式
+        AgentException noJsonMode = HttpErrors.of(400,
+                "{\"message\":\"response_format json_object is not supported for this model\"}");
+        assertThat(HttpErrors.isJsonModeUnsupported(noJsonMode)).isTrue();
+        assertThat(HttpErrors.isToolsUnsupported(noJsonMode)).isFalse();
+
+        // 其余错误、非 4xx、非 SDK 异常都不算：错误照常上抛
+        assertThat(HttpErrors.isToolsUnsupported(
+                HttpErrors.of(401, "{\"error\":{\"message\":\"Incorrect API key\"}}"))).isFalse();
+        assertThat(HttpErrors.isToolsUnsupported(
+                HttpErrors.of(503, "Function call is not supported"))).isFalse();
+        assertThat(HttpErrors.isToolsUnsupported(
+                HttpErrors.of(400, "{\"error\":{\"message\":\"This model is not supported for image input\"}}"))).isFalse();
+        assertThat(HttpErrors.isJsonModeUnsupported(
+                new IllegalStateException("response_format is not supported"))).isFalse();
+        assertThat(HttpErrors.isToolsUnsupported(null)).isFalse();
     }
 
     private static void assertHttp(AgentException e, String code, boolean retryable) {

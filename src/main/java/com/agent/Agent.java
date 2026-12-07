@@ -216,7 +216,10 @@ public final class Agent implements AutoCloseable {
         }
         AbstractModelExecutor executor = executors.computeIfAbsent(provider.type(),
                 t -> ModelExecutorFactory.create(t, http, resilience, toolExecutor));
-        return executor.execute(provider, model, request, ctx, pipeline);
+        // 平台回报过「该模型不支持某项请求能力」：进入拦截器链之前就去掉，拦截器看到的就是最终请求
+        // （例如不支持工具调用的模型不再附带工具，技能清单也随之不注入）
+        ChatRequest effective = executor.limitations().apply(model.ref(), request);
+        return executor.execute(provider, model, effective, ctx, pipeline);
     }
 
     private String lastUserPrompt(ChatRequest request) {

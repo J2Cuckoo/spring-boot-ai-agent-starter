@@ -528,8 +528,13 @@ public class AgentAutoConfiguration {
         rateLimit.ifAvailable(interceptors::add);
         retry.ifAvailable(interceptors::add);
         timeout.ifAvailable(interceptors::add);
-        customInterceptors.orderedStream().forEach(interceptors::add);
         humanize.ifAvailable(interceptors::add);
+        // 宿主自定义拦截器：内置拦截器与技能工具已各自处理，这里只收其余的；
+        // 同一个 Bean 只入链一次（内置拦截器也是 Interceptor Bean，不过滤会重复入链）
+        customInterceptors.orderedStream()
+                .filter(interceptor -> !(interceptor instanceof SkillTool))
+                .filter(interceptor -> !interceptors.contains(interceptor))
+                .forEach(interceptors::add);
         interceptors.forEach(builder::addInterceptor);
 
         // 声明式工具：自动收集所有 Tool Bean，无需 @PostConstruct 手动注册（技能工具单独处理）
