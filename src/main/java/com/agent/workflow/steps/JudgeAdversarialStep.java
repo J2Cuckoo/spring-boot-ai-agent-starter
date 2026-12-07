@@ -112,7 +112,7 @@ public final class JudgeAdversarialStep implements WorkflowStep {
                 : j != null && j.passB() && !j.passA() ? resultB
                 : resultA + "\n\n---\n\n" + resultB;
         ctx.put(outputKey, winner);
-        ctx.addMessage("[" + name() + "] " + winner);
+        ctx.addMessage(name() + "：" + winner);
         ctx.flow(winner);   // 获胜方结果作为链路流转内容继续下抛
     }
 

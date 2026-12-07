@@ -15,7 +15,9 @@ public final class WorkflowOrchestrator {
             return step.execute(ctx)
                     .doOnSubscribe(s -> sm.transition(WorkflowStateMachine.State.RUNNING))
                     .doOnComplete(() -> safeTransition(sm, WorkflowStateMachine.State.SUCCEEDED))
-                    .doOnError(e -> safeTransition(sm, WorkflowStateMachine.State.FAILED))
+                    .doOnError(e -> safeTransition(sm, ctx.isCancelled()
+                            ? WorkflowStateMachine.State.CANCELLED
+                            : WorkflowStateMachine.State.FAILED))
                     .onErrorMap(e -> e instanceof RuntimeException r ? r
                             : new IllegalStateException("工作流失败: " + e.getMessage(), e));
         });

@@ -69,7 +69,7 @@ class AgentGraphNewModelTest {
 
     @Test
     void nodeAcceptsKeyAndAgentDirectly() {
-        // 四种 node 形态（仅定义，不触发模型调用）+ 引用预定义节点
+        // 四种 node 形态（仅定义）：缺省 key / 自定义 key / 指定 agent / key + agent，再接预定义节点
         AgentGraph graph = new AgentGraph(agent)
                 .start()
                 .node()
@@ -78,8 +78,13 @@ class AgentGraphNewModelTest {
                 .node("byKeyAgent", agent2)
                 .node(echo("last", "收尾"))
                 .end("output.last");
-        String nodeOut = graph.execute().input("你好").output();
-        assertThat(nodeOut).isEqualTo("收尾");
+        assertThat(graph.outputKey()).isEqualTo("output.last");
+        assertThat(graph.execute()).isNotNull();
+
+        // 节点未配置模型：执行即失败并给出指引，不会跳过失败节点、把后续内容当作结果返回
+        assertThatThrownBy(() -> graph.execute().input("你好").output())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("spring.agent.default-model");
     }
 
     @Test
@@ -397,5 +402,87 @@ class AgentGraphNewModelTest {
         assertThat(streamOut).isEqualTo("流式结论");
         assertThat(events).anyMatch(e -> e instanceof WorkflowEvent.StepStarted);
         assertThat(events).anyMatch(e -> e instanceof WorkflowEvent.StepCompleted);
+    }
+
+    @Test
+    void nodeFailureFailsExecutionInsteadOfContinuingWithStaleContent() {
+        WorkflowStep failing = new WorkflowStep() {
+            @Override
+            public String name() {
+                return "bad";
+            }
+
+            @Override
+            public reactor.core.publisher.Flux<WorkflowEvent> execute(WorkflowContext ctx) {
+                return reactor.core.publisher.Flux.error(new IllegalStateException("节点失败"));
+            }
+        };
+        AgentGraph graph = new AgentGraph(agent)
+                .start("q")
+                .node(GraphNode.step("bad", failing))
+                .node(echo("after", "不应执行"))
+                .end("answer");
+
+        WorkflowContext ctx = new WorkflowContext();
+        ctx.put("q", "输入");
+        List<WorkflowEvent> events = new CopyOnWriteArrayList<>();
+        assertThatThrownBy(() -> new WorkflowOrchestrator().run(graph.stepEntry(), ctx)
+                .doOnNext(events::add).blockLast(java.time.Duration.ofSeconds(5)))
+                .hasMessageContaining("节点失败");
+        // 订阅方先收到带原因的 StepFailed；链路中断，后续节点不会拿着旧内容继续执行
+        assertThat(events).anyMatch(e -> e instanceof WorkflowEvent.StepFailed f && "bad".equals(f.step()));
+        assertThat(events).noneMatch(e -> e instanceof WorkflowEvent.StepStarted s && "after".equals(s.step()));
+        assertThat(ctx.get("output.after")).isNull();
+        assertThat(ctx.stateMachine().state()).isEqualTo(WorkflowStateMachine.State.FAILED);
+
+        // 调用方视角：阻塞与流式终结都抛出失败，不会把上一步的旧内容当作结果返回
+        assertThatThrownBy(() -> graph.execute().input("q", "输入").output())
+                .hasMessageContaining("节点失败");
+        List<Throwable> errors = new CopyOnWriteArrayList<>();
+        assertThatThrownBy(() -> graph.execute().input("q", "输入")
+                .stream().subscribe(e -> {
+                }, errors::add, () -> {
+                }).output())
+                .hasMessageContaining("节点失败");
+        assertThat(errors).hasSize(1);
+    }
+
+    @Test
+    void cancelledWorkflowEndsCancelled() {
+        WorkflowStep canceller = new WorkflowStep() {
+            @Override
+            public String name() {
+                return "tick";
+            }
+
+            @Override
+            public reactor.core.publisher.Flux<WorkflowEvent> execute(WorkflowContext ctx) {
+                ctx.cancel();
+                return reactor.core.publisher.Flux.empty();
+            }
+        };
+        AgentGraph graph = new AgentGraph(agent)
+                .start("q")
+                .loop(l -> l.whileCtx(c -> true).body(GraphNode.step("tick", canceller)).maxIterations(5))
+                .node(echo("after", "不应执行"))
+                .end("answer");
+
+        // 执行中取消：循环作为节点失败上抛，状态收于 CANCELLED，后续节点不再执行
+        WorkflowContext ctx = new WorkflowContext();
+        ctx.put("q", "输入");
+        assertThatThrownBy(() -> new WorkflowOrchestrator().run(graph.stepEntry(), ctx)
+                .blockLast(java.time.Duration.ofSeconds(5)))
+                .hasMessageContaining("工作流已取消");
+        assertThat(ctx.stateMachine().state()).isEqualTo(WorkflowStateMachine.State.CANCELLED);
+        assertThat(ctx.get("output.after")).isNull();
+
+        // 开始前已取消：首个节点即失败
+        WorkflowContext preCancelled = new WorkflowContext();
+        preCancelled.put("q", "输入");
+        preCancelled.cancel();
+        assertThatThrownBy(() -> new WorkflowOrchestrator().run(graph.stepEntry(), preCancelled)
+                .blockLast(java.time.Duration.ofSeconds(5)))
+                .hasMessageContaining("工作流已取消");
+        assertThat(preCancelled.stateMachine().state()).isEqualTo(WorkflowStateMachine.State.CANCELLED);
     }
 }

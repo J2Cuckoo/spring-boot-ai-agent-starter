@@ -552,12 +552,7 @@ public final class NettyHttpClient implements AutoCloseable {
         }
 
         private AgentException httpError() {
-            int code = headers == null ? 500 : headers.status().code();
-            String body = errBody.length() > 512 ? errBody.substring(0, 512) : errBody.toString();
-            boolean retryable = code == 429 || code >= 500;
-            String errCode = code == 429 ? ErrorCodes.RATE_LIMITED
-                    : code >= 500 ? ErrorCodes.MODEL_ERROR : ErrorCodes.BAD_REQUEST;
-            return new AgentException(errCode, "HTTP " + code + ": " + body, retryable);
+            return HttpErrors.of(headers == null ? 500 : headers.status().code(), errBody.toString());
         }
 
         private void finish(ChannelHandlerContext ctx) {

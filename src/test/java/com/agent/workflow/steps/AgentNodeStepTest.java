@@ -25,7 +25,7 @@ class AgentNodeStepTest {
 
         assertThat(ctx.get("output.n1")).isEqualTo("回应:你好");
         assertThat(ctx.flow()).isEqualTo("回应:你好");
-        assertThat(ctx.messages()).containsExactly("[n1] 回应:你好");
+        assertThat(ctx.messages()).containsExactly("n1：回应:你好");
         assertThat(events).anyMatch(e -> e instanceof WorkflowEvent.StepCompleted sc
                 && "回应:你好".equals(sc.output()));
     }

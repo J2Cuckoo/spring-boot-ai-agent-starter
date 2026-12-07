@@ -7,7 +7,8 @@ import com.agent.workflow.steps.AutopilotStep;
 /**
  * 自主编排意图节点：把「拆解 → 执行 → 核验 → 推进」循环接入主控制链路。
  * 完成判定权在代码：首轮把主任务解析为可核验的标准清单（写入 {@code autopilot.criteria} 可审计），
- * 此后逐条核验推进，模型无权声明主任务完成。
+ * 此后逐条核验推进，模型无权声明主任务完成。节点输出是基于全部子任务结果整合出的最终结果，
+ * 写入输出键并随链路下抛；进度经流式终结的 Iteration 事件发布。
  *
  * <pre>{@code
  * graph.autopilot(a -> a
@@ -49,7 +50,7 @@ public final class AutopilotIntent implements IntentSpec {
         return this;
     }
 
-    /** 最终核验报告写入键（必填）。 */
+    /** 最终结果写入键（必填）。 */
     public AutopilotIntent output(String outputKey) {
         this.outputKey = outputKey;
         return this;

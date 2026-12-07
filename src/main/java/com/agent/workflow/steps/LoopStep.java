@@ -9,6 +9,7 @@ import java.util.function.Predicate;
 
 /**
  * 循环：条件满足前重复执行 body，maxIterations 兜底（计数走 WorkflowContext）。
+ * 工作流取消时作为循环失败上抛（StepFailed 由包装层统一发出）。
  */
 public final class LoopStep implements WorkflowStep {
 
@@ -36,7 +37,7 @@ public final class LoopStep implements WorkflowStep {
     private Flux<WorkflowEvent> loop(WorkflowContext ctx, String counterKey, int i) {
         return Flux.defer(() -> {
             if (ctx.isCancelled()) {
-                return Flux.just(new WorkflowEvent.StepFailed(name(), new IllegalStateException("工作流已取消")));
+                return Flux.error(new IllegalStateException("工作流已取消"));
             }
             if (i >= maxIterations || !condition.test(ctx)) {
                 return Flux.<WorkflowEvent>empty();

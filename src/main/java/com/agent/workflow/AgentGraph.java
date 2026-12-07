@@ -238,7 +238,10 @@ public final class AgentGraph {
         return intent(spec, HumanIntent::new, "human");
     }
 
-    /** 自主编排意图节点：「拆解 → 执行 → 核验 → 推进」循环（完成判定权在代码）。 */
+    /**
+     * 自主编排意图节点：制定标准 → 拆解 → 执行 → 核验 → 推进，循环至标准全部满足后整合出最终结果
+     * （完成判定权在代码）；节点输出即最终结果本身，随链路下抛。
+     */
     public AgentGraph autopilot(Function<AutopilotIntent, AutopilotIntent> spec) {
         return intent(spec, AutopilotIntent::new, "autopilot");
     }

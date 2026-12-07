@@ -1,6 +1,7 @@
 package com.agent.config;
 
 import com.agent.Agent;
+import com.agent.model.ModelConfig;
 import com.agent.model.ModelRegistry;
 import com.agent.model.ProviderRegistry;
 import com.agent.model.ProviderType;
@@ -65,6 +66,21 @@ class HostConfigCompatTest {
             // 记忆关闭：即使 Redis 存在也不装配
             assertThat(ctx).doesNotHaveBean(com.agent.memory.MemoryStore.class);
             assertThat(ctx).doesNotHaveBean(com.agent.pipeline.impl.MemoryInterceptor.class);
+        });
+    }
+
+    @Test
+    void unlistedModelResolvesDirectlyWithProviderDefaults() {
+        // models 只用于声明别名与模型级参数：未列出的模型同样可直接引用，继承 provider 级 max-tokens
+        runner.run(ctx -> {
+            ModelRegistry models = ctx.getBean(ModelRegistry.class);
+            ModelConfig direct = models.resolve("deepseek:deepseek-v4-unlisted");
+            assertThat(direct.modelName()).isEqualTo("deepseek-v4-unlisted");
+            assertThat(direct.maxTokens()).isEqualTo(4096);
+            // 显式声明的模型仍在注册表，未声明的不会混入
+            assertThat(models.all()).extracting(ModelConfig::ref)
+                    .containsExactlyInAnyOrder("deepseek:deepseek-v4-flash", "deepseek:deepseek-v4-pro",
+                            "openai:gpt-4o-mini");
         });
     }
 

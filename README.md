@@ -97,6 +97,8 @@ spring:
             - deepseek-chat         # 字符串形式，别名等于真实模型名
 ```
 
+模型无需注册：provider 配置了端点与 key 之后，`provider:模型真实名` 可以直接引用该平台的任意模型（如 `deepseek:deepseek-reasoner`）；`models` 只用于声明别名或模型级参数。
+
 ### 2.2 最小代码
 
 ```java
@@ -139,7 +141,7 @@ Skill 内部加载提示词模板（skill.md / systemTemplate + variable）
 输出结果（write / write(Class) / write(AgentFileRef) / stream().subscribe(...).write()）
 ```
 
-单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中 `autopilot` 意图节点把整条链路循环全自动执行（解析 → 匹配加载 → 并行调度 → 核验推进，见 4.10 工作流）。
+单次调用中 2-4 步由拦截器链隐式完成（SkillInjectInterceptor 注入技能清单、MemoryInterceptor 注入记忆、RagInterceptor 注入召回片段，均可继承重载）；AgentGraph 中 `autopilot` 意图节点把整条链路循环全自动执行（制定标准 → 拆解 → 并行调度 → 核验推进 → 整合输出，见 4.10 工作流）。
 
 ## 3. 输出方式
 
@@ -180,7 +182,7 @@ agent.chat("讲故事")
         .stream()
         .subscribe(new ChatStreamSubscriber() {
             @Override public void onToken(String delta) { System.out.print(delta); }
-            @Override public void onComplete(String finishReason) { System.out.println("\n[完成] " + finishReason); }
+            @Override public void onComplete(String finishReason) { System.out.println("\n完成：" + finishReason); }
         })
         .write();
 ```
@@ -257,9 +259,12 @@ import com.agent.model.ModelRef;
 String a = agent.chat("你好").write();
 String b = agent.chat("复杂推理").using("openai:strong").write();
 String c = agent.chat("写作").using(ModelRef.of("openai", "strong")).write();
+String d = agent.chat("翻译").using("openai:gpt-4o").write();     // 未在 models 中声明，按真实模型名直接引用
 ```
 
-引用格式 `provider:别名`，按第一个 `:` 分割，别名里可以再带冒号（如 `llama3:8b`）。DeepSeek、Moonshot、通义等 OpenAI 兼容厂商的 `type` 写 `CUSTOM`、`OPENAI` 或厂商名都可以。
+**模型无需注册**：provider 配好端点与 key 之后，其下任意模型都可以按真实名直接引用，不必先在 `models` 里声明。模型是否存在由平台判定——平台回报不存在时，调用抛 `MODEL_NOT_FOUND` 并点名模型（如 `模型不存在: openai:gpt-4x`），不重试；只有 provider 本身没配置才在本地报错。`models` 只用于声明别名（`name` ≠ `model-name`）和模型级参数。
+
+引用格式 `provider:别名或模型真实名`，按第一个 `:` 分割，模型名里可以再带冒号（如 `llama3:8b`）。DeepSeek、Moonshot、通义等 OpenAI 兼容厂商的 `type` 写 `CUSTOM`、`OPENAI` 或厂商名都可以。
 
 ### 4.2 提示词模板与温度
 
@@ -509,6 +514,8 @@ graph.execute().input("问题")
 
 定义契约：必须以 `.start()` 开始、`.end()` 结尾（键名默认 `question` / `answer`，可传参自定义），中间随意编排；未 start 不能 end、未 end 不能 execute、end 后不能再改定义、执行缺输入抛异常。
 
+失败契约：节点失败时链路中断——订阅方先收到带原因的 `StepFailed`，随后 `output()` 抛出该异常，后续节点不再执行（不会拿着上一步的旧内容继续跑，更不会把旧内容当作结果返回）；工作流取消同理，状态收于 `CANCELLED`。
+
 **编排方法**：固定节点 `start()` / `end()`；链上编排动作与 `node` 同级——流程节点 `node(...)`，七类意图 `condition(...)` / `parallel(...)` / `loop(...)` / `human(...)` / `autopilot(...)` / `aiGate(...)` / `judgeAdversarial(...)`：
 
 - `.node()` / `.node(key)` / `.node(agent)` / `.node(key, agent)` — 直接以 key 与 agent 声明流程节点
@@ -525,31 +532,44 @@ graph.judgeAdversarial(j -> j.judge("openai:strong")
         .sideA("openai:fast").sideB("ollama:local").maxIterations(6));   // 裁判对比收敛
 ```
 
-自主编排意图 `autopilot`（意图驱动的全自动执行：解析 → 匹配加载技能 → 子任务并行调度 → 核验推进，输入可以是用户原始输入，也可以是上游节点返回的内容）：
+自主编排意图 `autopilot`（意图驱动的全自动执行：制定标准 → 拆解 → 子任务调度 → 核验推进 → 整合输出；输入可以是用户原始输入，也可以是上游节点返回的内容）：
 
 ```java
-AgentGraph graph = new AgentGraph(agent)
-        .start()
-        .autopilot(a -> a
-                .model(ModelRef.of("siliconflow", "XingChenAGI/Xing4.0-29B"))
-                .input("question")
-                .output("answer"))
-        .end();
+ModelRef xing4 = ModelRef.of("siliconflow", "XingChenAGI/Xing4.1-Preview");   // 无需注册，直接引用
 
-String result = graph.execute().input("调研竞品并给出定价建议").output();
+AgentGraph graph = new AgentGraph(agent)
+        .start("question")
+        .autopilot(a -> a.model(xing4).input("question").output("answer"))
+        .end("answer");
+
+String result = graph.execute().input("question", "调研竞品并给出定价建议").output();
 ```
 
-`autopilot` **完成与否由代码判定，模型无权声明主任务完成**：首轮把主任务解析为可核验的标准清单（写入 `autopilot.criteria` 可审计），此后子任务结果逐条核验，全部满足即完成；核验仅判定单条证据是否满足单条标准，无整体裁量。
+`result` 就是编排给出的**最终结果本身**（上例为竞品调研与定价建议的正文），不是进度报告。`autopilot` 与其他节点遵循同一输出规范，四种终结任选其一：
+
+```java
+graph.execute().input("question", "调研竞品并给出定价建议").output();               // 文本：最终结果
+graph.execute().input("question", "调研竞品并给出定价建议").output(Report.class);   // JSON
+graph.execute().input("question", "调研竞品并给出定价建议")
+        .stream().subscribe(e -> handle(e)).output();                              // 流式：进度事件 + 最终结果逐 token
+graph.execute().input("question", "调研竞品并给出定价建议")
+        .output(AgentFileRef.of(".", "report.json"));                              // 文件：最终结果写入响应信封
+```
+
+`autopilot` **完成与否由代码判定，模型无权声明主任务完成**：首轮把主任务解析为可核验的标准清单（写入 `autopilot.criteria` 可审计），此后子任务结果逐条核验，全部满足即完成；核验仅判定单条子任务结果是否满足单条标准，无整体裁量。
 
 执行循环：
 
-1. **拆解**——每轮依据未满足标准拆出下一批子任务（自动匹配技能 id 与参数）；
-2. **调度**——无依赖的子任务**全部并行异步执行**（技能调用与模型推理均卸载 SDK IO 线程池），只有真实前后依赖才在依赖屏障处同步等待；依赖成环时逐个同步兜底；
-3. **核验推进**——本轮新证据逐条核验，标准满足 `a/b`；未满足标准回灌下一轮，直至全部满足；达到轮数上限（`.maxRounds(n)`，默认 8 轮防失控）或连续两轮无子任务时输出未完成报告，如实标注未满足项。
+1. **拆解**——每轮依据未满足标准拆出下一批子任务（自动匹配技能 id 与参数），子任务可声明 `dependsOn`；
+2. **调度**——无依赖的子任务**全部并行异步执行**（技能调用与模型推理均卸载 SDK IO 线程池），有依赖的在其依赖完成后执行，依赖的结果作为上游输入传给后续子任务（模型执行的子任务写进提示词，技能执行的子任务经 `upstream` 参数拿到）；依赖成环时逐个同步兜底；单个子任务失败不中断编排，失败原因回灌下一轮拆解；
+3. **核验推进**——本轮有新证据的标准逐条核验，未满足标准回灌下一轮，直至全部满足；
+4. **整合**——基于全部子任务结果整合出最终结果（工具与技能照常自动加载），token 以 `ModelEvent` 逐事件透传。
 
-上下文产物：最终核验报告写入输出键；`autopilot.results` 各子任务结果；`autopilot.result.<子任务id>` 单条结果；`autopilot.completed` 是否完成；`autopilot.criteria` 生效的标准清单。可用流式终结 `stream().subscribe(...)` 订阅 `Iteration` 事件观察每个子任务与每轮进度。
+标准耗尽轮数（`.maxRounds(n)`，默认 8 轮防失控）或连续两轮拆不出子任务时仍未满足，同样整合输出，并要求结果对缺口如实说明、不得编造，`autopilot.completed` 记为 `false`。失败不伪装成结果：模型调用失败、结构化输出纠偏后仍不合法、工作流取消，节点即失败，`output()` 抛出异常。
 
-提示词约束：SDK 内置提示词（编排计划、标准核验、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词中的子任务结果片段按 1000 字符截断防 token 失控。
+上下文产物：`autopilot.criteria` 标准清单；`autopilot.completed` 是否全部满足；`autopilot.results` 各子任务结果；`autopilot.result.<子任务id>` 单条结果。流式终结可订阅 `Iteration` 事件（标准、每轮拆解、各子任务完成情况、核验进度，均为自然语言文本）与 `ModelEvent`（最终结果的 token）。
+
+提示词约束：SDK 内置提示词（编排计划、标准核验、门禁、裁判、记忆整理、JSON 纠错）均为最小化指令，无口水话；提示词里的数据一律 JSON，不使用标签格式。拆解只携带已完成子任务结果的 1000 字符预览，核验与整合使用完整结果（单条上限 20000 字符，防异常超大输出撑爆上下文）。
 
 七类意图模式总览（分支传流程节点实例或主链已声明节点的 key）：
 
@@ -591,7 +611,7 @@ try {
 }
 ```
 
-Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.resilience(...)`、`.memoryStore(...)`、`.ragStore(...)`、`.skillManager(...)`。Provider 有 `Provider.openai(key)`、`Provider.claude(key)`、`Provider.gemini(key)`、`Provider.ollama(baseUrl)` 四个快捷方法。
+Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.resilience(...)`、`.memoryStore(...)`、`.ragStore(...)`、`.skillManager(...)`。Provider 有 `Provider.openai(key)`、`Provider.claude(key)`、`Provider.gemini(key)`、`Provider.ollama(baseUrl)` 四个快捷方法。`.registerModel(...)` 可以省略：只注册 provider 时，`provider:模型真实名` 直接引用（如 `.defaultModel("openai:gpt-4o")`），`registerModel` 只用于声明别名与模型级参数。
 
 ## 6. 错误码
 
@@ -606,6 +626,7 @@ Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.
 | `TRANSPORT_ERROR` | 网络异常 | 是 |
 | `JSON_OUTPUT_ERROR` | JSON 反序列化失败 | 是 |
 | `BAD_REQUEST` | 请求非法 | 否 |
+| `MODEL_NOT_FOUND` | 平台回报模型不存在（消息点名模型，如 `模型不存在: openai:gpt-4x`） | 否 |
 | `MODEL_ERROR` | 模型侧错误 | 视情况 |
 
 ```java
@@ -632,7 +653,7 @@ spring:
       database: 0                          # 可省，默认 0；宿主程序用这个库，SDK 记忆用独立的 spring.agent.memory.database
 
   agent:                                   # ===== 以下全部为 SDK 配置；整段不配也能正常启动，调用时才校验 =====
-    default-model: openai:my-model         # 调用未用 .using(...) 指定时需要；格式 provider:模型别名
+    default-model: openai:my-model         # 调用未用 .using(...) 指定时需要；格式 provider:别名或模型真实名
 
     # ---------- 提供商列表：每个元素是"provider 名: 配置"，至少配一个 ----------
     providers:
@@ -642,13 +663,13 @@ spring:
           api-key: ${OPENAI_API_KEY}       # 必填（ollama 本地模型除外）；建议环境变量注入
           timeout: 120s                    # 可省，默认 120s，单次请求超时
           max-retries: 0                   # 可省，默认 0，提供商级重试次数（容错层还有独立的 resilience 重试）
-          temperature: 0.7                 # 可省，该提供商下所有模型的默认温度，模型级可覆盖
-          max-tokens: 4096                 # 可省，该提供商下所有模型的默认最大 token，模型级可覆盖
+          temperature: 0.7                 # 可省，该提供商下所有模型的默认温度（含未声明的模型），模型级可覆盖
+          max-tokens: 4096                 # 可省，该提供商下所有模型的默认最大 token（含未声明的模型），模型级可覆盖
           headers:                         # 可省，附加到每个请求的额外请求头
             X-Org: my-org                  # 示例：请求头名: 值
-          models:                          # 必填（该提供商可用的模型），字符串列表，别名等于厂商真实模型名
-            - gpt-4o-mini                  # 引用方式 openai:gpt-4o-mini
-            - gpt-4o
+          models:                          # 可省；只用于声明别名与模型级参数。该平台的任意模型无需在此声明即可按真实名引用
+            - gpt-4o-mini                  # 字符串形式，别名等于厂商真实模型名；引用方式 openai:gpt-4o-mini
+            - gpt-4o                       # 未声明的模型同样可用，如 .using("openai:gpt-4.1")
       - anthropic:                         # 第二个提供商，按需增删
           type: anthropic-messages         # Anthropic Messages 协议
           base-url: https://api.anthropic.com/v1   # 必填
@@ -762,7 +783,7 @@ spring:
 | `providers.<name>.timeout` | 120s | 单次请求超时 |
 | `providers.<name>.max-retries` | 0 | 提供商级重试 |
 | `providers.<name>.headers` | 空 | 额外请求头 |
-| `providers[].<name>.models[]` | 空 | 模型名列表，别名等于真实模型名，继承 provider 级默认 |
+| `providers[].<name>.models[]` | 空 | 可省；声明别名与模型级参数，继承 provider 级默认。未声明的模型同样可按真实名直接引用 |
 | `models.<别名>.model-name` | 无，必填 | 厂商真实名 |
 | `models.<别名>.temperature` | 空 | 默认温度 |
 | `models.<别名>.max-tokens` | 空 | 最大 token |
@@ -797,6 +818,8 @@ spring:
 - 命名沿用 `Agent` 体系，包根 `com.agent`。
 - SDK 不内置 Key 和端点，配置全部来自宿主；所有 Bean 带 `@ConditionalOnMissingBean`，可覆盖。
 - 输出链一律以 `.write` 结尾；默认阻塞，`.stream().subscribe(...).write()` 为流式。
+- 输出形态只有四种：文本、JSON、流式、文件。任何节点（含自主编排）都只产出这四种形态的数据，不产出带标签标记的伪结构内容；节点进度走流式事件，不混进结果里。
+- 模型免注册：provider 配置了端点与 key，其下任意模型都可直接按真实名引用；模型是否存在由平台判定，不存在时调用报 `MODEL_NOT_FOUND`。
 - 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 用 `autopilot` 意图节点自动编排执行。
 - 线程模型全局统一：网络 IO 全程在 Netty EventLoop（纯非阻塞，SSE 帧零拷贝切分、背压由 request(n) 驱动）；协议 JSON 解析与事件组装、记忆 Redis 读写、RAG 检索、工具执行、模型阻塞等待全部在 SDK 专属 `SdkSchedulers` IO 线程池（与宿主线程池完全隔离，不使用虚拟线程）。三层互不占用：网络线程不会被业务解析占满，业务也不阻塞在网络上。可用系统属性 `agent.io.threads`、`agent.io.queue` 调整。
 - 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `@AgentTool` 注解（`Tool` 接口保留兼容）。

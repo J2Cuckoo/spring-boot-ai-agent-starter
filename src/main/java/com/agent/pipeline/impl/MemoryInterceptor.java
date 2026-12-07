@@ -65,11 +65,11 @@ public class MemoryInterceptor implements Interceptor {
         MemoryTier[] tiers = options.tier() != null
                 ? new MemoryTier[]{options.tier()}
                 : new MemoryTier[]{MemoryTier.TEMPORARY, MemoryTier.SHORT_TERM, MemoryTier.LONG_TERM};
-        String[] labels = {"临时", "短期", "长期"};
+        String[] labels = {"临时记忆", "短期记忆", "长期记忆"};
         for (int i = 0; i < tiers.length && memory.isEmpty(); i++) {
             String value = loadMemory(ns, conv, tiers[i]);
             if (value != null && !value.isBlank()) {
-                memory.append('[').append(labelOf(tiers[i], labels)).append("] ").append(value).append('\n');
+                memory.append(labelOf(tiers[i], labels)).append('：').append(value).append('\n');
             }
         }
         if (memory.isEmpty()) {

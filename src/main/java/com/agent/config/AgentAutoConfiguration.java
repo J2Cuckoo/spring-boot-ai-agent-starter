@@ -129,7 +129,10 @@ public class AgentAutoConfiguration {
             {
                 String type = asString(cfg.get("type"));
                 Provider.Builder builder = Provider.builder(name, normalizeProviderType(type, name))
-                        .baseUrl(asString(cfg.get("base-url")));
+                        .baseUrl(asString(cfg.get("base-url")))
+                        // provider 级默认参数：其下未单独配置的模型（含未声明、直接按真实名引用的模型）继承
+                        .temperature(asDouble(cfg.get("temperature")))
+                        .maxTokens(asInt(cfg.get("max-tokens")));
                 String apiKey = asString(cfg.get("api-key"));
                 if (apiKey != null) {
                     builder.apiKey(apiKey);

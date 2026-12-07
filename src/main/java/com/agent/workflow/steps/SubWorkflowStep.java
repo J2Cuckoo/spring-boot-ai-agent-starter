@@ -39,7 +39,7 @@ public final class SubWorkflowStep implements WorkflowStep {
                         Object out = subCtx.get(sub.outputKey());
                         parentCtx.put("output." + key, out);
                         parentCtx.flow(out);
-                        parentCtx.addMessage("[" + key + "] " + out);
+                        parentCtx.addMessage(key + "：" + out);
                     });
         });
     }

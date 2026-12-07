@@ -13,6 +13,7 @@ import com.agent.pipeline.Interceptor;
 import com.agent.protocol.ProtocolAdapter;
 import com.agent.serialize.JacksonConfig;
 import com.agent.transport.FrameMode;
+import com.agent.transport.HttpErrors;
 import com.agent.transport.HttpRequestSpec;
 import com.agent.transport.HttpResponse;
 import com.agent.transport.SseFrame;
@@ -115,11 +116,7 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
     @Override
     public Flux<ChatEvent> parseResponse(HttpResponse response) {
         if (!response.ok()) {
-            return Flux.error(new AgentException(
-                    response.status() == 429 ? ErrorCodes.RATE_LIMITED
-                            : response.status() >= 500 ? ErrorCodes.MODEL_ERROR : ErrorCodes.BAD_REQUEST,
-                    "HTTP " + response.status() + ": " + response.bodyText(),
-                    response.status() == 429 || response.status() >= 500));
+            return Flux.error(HttpErrors.of(response.status(), response.bodyText()));
         }
         try {
             JsonNode root = JacksonConfig.mapper().readTree(response.body());

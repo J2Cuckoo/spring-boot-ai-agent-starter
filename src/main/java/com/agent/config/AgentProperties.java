@@ -12,7 +12,8 @@ import java.util.Map;
 /**
  * 宿主配置绑定：{@code spring.agent.*}。SDK 不内置任何固定 Key 或端点。
  *
- * <p>providers 为列表结构，每个元素是"provider 名到配置"的单键映射，模型内嵌在 provider 下：</p>
+ * <p>providers 为列表结构，每个元素是"provider 名到配置"的单键映射，模型内嵌在 provider 下。
+ * 模型无需注册：provider 配置了端点与 key，其下任意模型即可按真实名直接引用，models 只用于声明别名与模型级参数：</p>
  * <pre>{@code
  * spring:
  *   agent:

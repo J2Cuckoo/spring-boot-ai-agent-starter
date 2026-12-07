@@ -15,6 +15,8 @@ public final class Provider {
     private final long timeoutMs;
     private final int maxRetries;
     private final Map<String, String> headers;
+    private final Double temperature;     // provider 级默认温度，其下未单独配置的模型继承
+    private final Integer maxTokens;      // provider 级默认最大 token，其下未单独配置的模型继承
 
     private Provider(Builder b) {
         this.name = b.name;
@@ -24,6 +26,8 @@ public final class Provider {
         this.timeoutMs = b.timeoutMs;
         this.maxRetries = b.maxRetries;
         this.headers = b.headers == null ? Map.of() : Map.copyOf(b.headers);
+        this.temperature = b.temperature;
+        this.maxTokens = b.maxTokens;
     }
 
     public static Provider openai(String apiKey) {
@@ -88,6 +92,14 @@ public final class Provider {
         return headers;
     }
 
+    public Double temperature() {
+        return temperature;
+    }
+
+    public Integer maxTokens() {
+        return maxTokens;
+    }
+
     public static final class Builder {
 
         private final String name;
@@ -97,6 +109,8 @@ public final class Provider {
         private long timeoutMs = 120_000L;
         private int maxRetries;
         private Map<String, String> headers;
+        private Double temperature;
+        private Integer maxTokens;
 
         private Builder(String name, ProviderType type) {
             if (name == null || name.isBlank()) {
@@ -128,6 +142,18 @@ public final class Provider {
 
         public Builder headers(Map<String, String> headers) {
             this.headers = headers;
+            return this;
+        }
+
+        /** provider 级默认温度，其下未单独配置的模型继承。 */
+        public Builder temperature(Double temperature) {
+            this.temperature = temperature;
+            return this;
+        }
+
+        /** provider 级默认最大 token，其下未单独配置的模型继承。 */
+        public Builder maxTokens(Integer maxTokens) {
+            this.maxTokens = maxTokens;
             return this;
         }
 

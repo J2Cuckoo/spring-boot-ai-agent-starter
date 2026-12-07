@@ -93,7 +93,7 @@ public final class AiGateStep implements WorkflowStep {
 
     private void record(WorkflowContext ctx, String result) {
         ctx.put(outputKey, result);
-        ctx.addMessage("[" + name() + "] " + result);
+        ctx.addMessage(name() + "：" + result);
         ctx.flow(result);   // 结果作为链路流转内容继续下抛
     }
 

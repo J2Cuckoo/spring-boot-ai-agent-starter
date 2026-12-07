@@ -78,7 +78,13 @@ public abstract class AbstractModelExecutor {
 
     /** 单次远端调用的容错包裹：重试只重发当次网络请求（含已附工具结果的请求）。 */
     private Flux<ChatEvent> guardedRemote(ModelConfig m, Flux<ChatEvent> source) {
-        return resilience.guard(m.ref(), source);
+        return resilience.guard(m.ref(), source)
+                // 平台回报模型不存在：直接点名模型，调用方无需解读响应体
+                .onErrorMap(
+                        e -> e instanceof com.agent.contract.AgentException ae
+                                && com.agent.contract.ErrorCodes.MODEL_NOT_FOUND.equals(ae.code()),
+                        e -> new com.agent.contract.AgentException(com.agent.contract.ErrorCodes.MODEL_NOT_FOUND,
+                                "模型不存在: " + m.ref() + "（平台返回：" + e.getMessage() + "）", false, e));
     }
 
     private ChatRequest appendToolResults(ChatRequest req, List<ToolCall> calls) {

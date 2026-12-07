@@ -11,6 +11,7 @@ public final class ErrorCodes {
     public static final String IDLE_TIMEOUT = "IDLE_TIMEOUT";
     public static final String TIMEOUT = "TIMEOUT";
     public static final String BAD_REQUEST = "BAD_REQUEST";
+    public static final String MODEL_NOT_FOUND = "MODEL_NOT_FOUND";
     public static final String JSON_OUTPUT_ERROR = "JSON_OUTPUT_ERROR";
     public static final String MODEL_ERROR = "MODEL_ERROR";
     public static final String TRANSPORT_ERROR = "TRANSPORT_ERROR";

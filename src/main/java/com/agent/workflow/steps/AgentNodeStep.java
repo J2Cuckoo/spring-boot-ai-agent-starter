@@ -63,6 +63,6 @@ public final class AgentNodeStep implements WorkflowStep {
     private void record(WorkflowContext ctx, String text) {
         ctx.put("output." + key, text);
         ctx.flow(text);
-        ctx.addMessage("[" + key + "] " + text);
+        ctx.addMessage(key + "：" + text);
     }
 }

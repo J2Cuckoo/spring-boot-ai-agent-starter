@@ -136,7 +136,10 @@ class RagMemoryOptionsTest {
         // 只查了 LONG_TERM 一层，且命名空间被请求级覆盖
         assertThat(tierHits.keySet()).containsExactly(MemoryTier.LONG_TERM);
         assertThat(ns.get()).isEqualTo("custom-ns");
-        assertThat(req.messages().get(0).content()).contains("长期记忆内容");
+        // 注入的记忆上下文为纯文本（层级以文字标明），不使用标签格式
+        assertThat(req.messages().get(0).content())
+                .contains("长期记忆：长期记忆内容")
+                .doesNotContain("[");
     }
 
     @Test
