@@ -42,6 +42,8 @@ class SkillHostLoadingTest {
                     SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
                     assertThat(interceptor.skillDocs())
                             .anySatisfy(doc -> assertThat(doc).contains("宿主技能"));
+                    // 技能名取文件名：每次模型交互打印自动加载的技能时使用
+                    assertThat(interceptor.skillNames()).containsExactly("host-tool");
                 });
     }
 
@@ -53,6 +55,21 @@ class SkillHostLoadingTest {
                     // include-registry 默认 true：宿主注册的技能清单注入上下文
                     assertThat(interceptor.skillDocs())
                             .anySatisfy(doc -> assertThat(doc).contains("greet"));
+                    assertThat(interceptor.skillNames()).containsExactly("问候（greet）");
+                });
+    }
+
+    @Test
+    void skillMdAndRegistryAreBothRegisteredByName(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("pricing.skill.md"), "# 定价\n定价技能说明。");
+
+        runner.withUserConfiguration(HostSkillConfig.class)
+                .withPropertyValues("spring.agent.skills.paths[0]=" + dir.toAbsolutePath())
+                .run(ctx -> {
+                    SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
+                    // 注入顺序：skill.md 在前，已注册技能清单在后；清单内各技能分别登记
+                    assertThat(interceptor.skillNames()).containsExactly("pricing", "问候（greet）");
+                    assertThat(interceptor.skillDocs()).hasSize(2);
                 });
     }
 
@@ -63,6 +80,7 @@ class SkillHostLoadingTest {
                 .run(ctx -> {
                     SkillInjectInterceptor interceptor = ctx.getBean(SkillInjectInterceptor.class);
                     assertThat(interceptor.skillDocs()).isEmpty();
+                    assertThat(interceptor.skillNames()).isEmpty();
                 });
     }
 

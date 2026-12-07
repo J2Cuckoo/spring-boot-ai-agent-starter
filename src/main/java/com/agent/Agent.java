@@ -75,10 +75,19 @@ public final class Agent implements AutoCloseable {
         // 技能注入：Spring 装配显式提供拦截器；Builder 模式下有 SkillManager 时自动补齐已注册技能清单
         SkillManager skills = config.skillManager();
         if (skills != null && interceptors.stream().noneMatch(i -> i instanceof SkillInjectInterceptor)) {
-            String registry = skills.all().stream()
-                    .map(s -> "## " + s.name() + "（" + s.id() + "）\n" + s.description())
-                    .collect(java.util.stream.Collectors.joining("\n\n"));
-            interceptors.add(new SkillInjectInterceptor(registry.isBlank() ? List.of() : List.of(registry)));
+            // 已注册技能清单：一份文档覆盖全部技能，技能名随文档登记（每次交互打印自动加载的技能用）
+            List<String> names = new ArrayList<>();
+            List<String> entries = new ArrayList<>();
+            for (com.agent.skill.Skill skill : skills.all()) {
+                String heading = skill.name() + "（" + skill.id() + "）";
+                names.add(heading);
+                entries.add("## " + heading + "\n" + skill.description());
+            }
+            List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
+            if (!entries.isEmpty()) {
+                documents.add(new SkillInjectInterceptor.Document(names, String.join("\n\n", entries)));
+            }
+            interceptors.add(SkillInjectInterceptor.of(documents));
         }
         this.pipeline = new InterceptorChain(interceptors);
     }

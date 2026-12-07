@@ -5,7 +5,12 @@ import com.agent.contract.ChatEvent;
 import com.agent.model.ModelRef;
 import com.agent.model.Provider;
 import com.agent.model.ProviderType;
+import com.agent.pipeline.impl.SkillInjectInterceptor;
 import com.agent.serialize.JacksonConfig;
+import com.agent.skill.DefaultSkillManager;
+import com.agent.skill.Skill;
+import com.agent.skill.SkillProgress;
+import com.agent.skill.SkillResult;
 import com.agent.workflow.AgentGraph;
 import com.agent.workflow.WorkflowEvent;
 import org.junit.jupiter.api.Test;
@@ -13,6 +18,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
@@ -200,11 +206,52 @@ class AgentAutopilotTest {
         }
     }
 
+    @Test
+    void everyInternalModelInteractionLogsTheAutoLoadedSkills() throws InterruptedException {
+        try (LocalPlatform platform = platform()) {
+            DefaultSkillManager manager = new DefaultSkillManager();
+            manager.register(new EchoSkill());
+            Agent agent = Agent.builder()
+                    .registerProvider(Provider.builder("siliconflow", ProviderType.OPENAI_CHAT_COMPLETIONS)
+                            .baseUrl(platform.baseUrl())
+                            .apiKey("k")
+                            .build())
+                    .skillManager(manager)
+                    .build();
+            try (LogCapture logs = new LogCapture(SkillInjectInterceptor.class)) {
+                AgentGraph graph = new AgentGraph(agent)
+                        .start("question")
+                        .autopilot(a -> a.model(ModelRef.of("siliconflow", MODEL)).input("question").output("answer"))
+                        .end("answer");
+                graph.execute().input("question", TASK).output();
+
+                // 编排内部的每一次模型交互（标准、拆解、两个子任务、核验、整合）各打印一行
+                String line = "siliconflow:" + MODEL + " 自动加载技能：1 个（回显（echo））";
+                assertThat(platform.requests()).hasSize(6);
+                assertThat(logs.messages()).hasSize(6).containsOnly(line);
+            } finally {
+                agent.close();
+            }
+        }
+    }
+
     private static boolean requestsJson(String body) {
         try {
             return requestsJsonMode(body);
         } catch (IOException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private record EchoSkill(String id, String name, String description) implements Skill {
+
+        EchoSkill() {
+            this("echo", "回显", "原样返回");
+        }
+
+        @Override
+        public SkillResult execute(Map<String, Object> args, SkillProgress progress) {
+            return SkillResult.ok("ok");
         }
     }
 }

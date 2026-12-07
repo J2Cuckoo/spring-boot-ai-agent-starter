@@ -459,6 +459,14 @@ ragStore.index("doc-1", "要检索的文档内容……");
 
 skill.md 由宿主提供，SDK 不内置。放在 `skills.paths` 配置的文件或目录里，或放到宿主 `resources/skills/*.skill.md` 自动发现。`include-registry` 默认 true，会把已注册技能（宿主 @Bean 或 SPI 注册）的清单一并注入。非 Spring 环境（Builder）配置 `.skillManager(...)` 时同样自动注入已注册技能清单。
 
+每次模型交互只要加载了技能，就会打印本次自动加载的技能（INFO，logger `com.agent.pipeline.impl.SkillInjectInterceptor`），一次交互一行；工作流、自主编排内部的每次模型交互同样各打印一行：
+
+```
+siliconflow:XingChenAGI/Xing4.1-Preview 自动加载技能：2 个（pricing、网页搜索（web-search））
+```
+
+没有加载任何技能时不打印。skill.md 类技能显示为文件名（去掉 `.skill.md`），已注册技能显示为 `名称（id）`。
+
 ### 4.10 工作流定义与执行分离（AgentGraph）
 
 Spring 环境下直接注入使用（prototype Bean，每个注入点获得独立实例，互不影响）：

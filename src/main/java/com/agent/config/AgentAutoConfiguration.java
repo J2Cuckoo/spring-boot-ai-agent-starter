@@ -25,6 +25,7 @@ import com.agent.rag.RagStore;
 import com.agent.resilience.ResilienceConfig;
 import com.agent.resilience.ResilienceManager;
 import com.agent.skill.DefaultSkillManager;
+import com.agent.skill.Skill;
 import com.agent.skill.SkillManager;
 import com.agent.transport.NettyHttpConfig;
 import com.agent.transport.NettyHttpClient;
@@ -47,7 +48,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
-import java.util.stream.Collectors;
 
 /**
  * 自动装配：把宿主 {@code spring.agent.*} 配置装配为运行时 Bean。
@@ -317,28 +317,32 @@ public class AgentAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public SkillInjectInterceptor skillInjectInterceptor(AgentProperties props, SkillManager skillManager) {
-        List<String> docs = new ArrayList<>();
+        List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
         // 1) 宿主配置的路径（文件或目录，目录下扫描 *.skill.md）
-        docs.addAll(loadHostSkillPaths(props.getSkills().getPaths()));
+        documents.addAll(loadHostSkillPaths(props.getSkills().getPaths()));
         // 2) 宿主 classpath 的 skills/*.skill.md（SDK 不内置任何 skill.md）
-        docs.addAll(loadClasspathSkillDocs());
-        // 3) 已注册技能（宿主 @Bean 或 SPI 注册）的清单
+        documents.addAll(loadClasspathSkillDocs());
+        // 3) 已注册技能（宿主 @Bean 或 SPI 注册）的清单：一份文档覆盖全部已注册技能
         if (props.getSkills().isIncludeRegistry()) {
-            String registry = skillManager.all().stream()
-                    .map(s -> "## " + s.name() + "（" + s.id() + "）\n" + s.description())
-                    .collect(Collectors.joining("\n\n"));
-            if (!registry.isBlank()) {
-                docs.add(registry);
+            List<String> names = new ArrayList<>();
+            List<String> entries = new ArrayList<>();
+            for (Skill skill : skillManager.all()) {
+                String heading = skill.name() + "（" + skill.id() + "）";
+                names.add(heading);
+                entries.add("## " + heading + "\n" + skill.description());
+            }
+            if (!entries.isEmpty()) {
+                documents.add(new SkillInjectInterceptor.Document(names, String.join("\n\n", entries)));
             }
         }
-        return new SkillInjectInterceptor(docs);
+        return SkillInjectInterceptor.of(documents);
     }
 
     /** 宿主 skill.md 路径加载：文件直读，目录扫描 *.skill.md；缺失路径跳过并告警。 */
-    private List<String> loadHostSkillPaths(List<String> paths) {
-        List<String> docs = new ArrayList<>();
+    private List<SkillInjectInterceptor.Document> loadHostSkillPaths(List<String> paths) {
+        List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
         if (paths == null) {
-            return docs;
+            return documents;
         }
         for (String p : paths) {
             if (p == null || p.isBlank()) {
@@ -353,16 +357,25 @@ public class AgentAutoConfiguration {
                     try (var stream = java.nio.file.Files.list(path)) {
                         stream.filter(f -> f.toString().endsWith(".skill.md"))
                                 .sorted()
-                                .forEach(f -> readFileOrNull(f).ifPresent(docs::add));
+                                .forEach(f -> readFileOrNull(f).ifPresent(content ->
+                                        documents.add(skillDocument(f.getFileName().toString(), content))));
                     }
                 } else {
-                    readFileOrNull(path).ifPresent(docs::add);
+                    readFileOrNull(path).ifPresent(content ->
+                            documents.add(skillDocument(path.getFileName().toString(), content)));
                 }
             } catch (Exception e) {
                 log.warn("skill.md 加载失败（跳过）: {} -> {}", p, e.getMessage());
             }
         }
-        return docs;
+        return documents;
+    }
+
+    /** skill.md 文档：技能名取文件名（去掉 .skill.md 后缀）。 */
+    private static SkillInjectInterceptor.Document skillDocument(String fileName, String content) {
+        String name = fileName.endsWith(".skill.md")
+                ? fileName.substring(0, fileName.length() - ".skill.md".length()) : fileName;
+        return SkillInjectInterceptor.Document.of(name, content);
     }
 
     private java.util.Optional<String> readFileOrNull(java.nio.file.Path file) {
@@ -373,20 +386,21 @@ public class AgentAutoConfiguration {
         }
     }
 
-    private List<String> loadClasspathSkillDocs() {
-        List<String> docs = new ArrayList<>();
+    private List<SkillInjectInterceptor.Document> loadClasspathSkillDocs() {
+        List<SkillInjectInterceptor.Document> documents = new ArrayList<>();
         try {
             var resources = new PathMatchingResourcePatternResolver()
                     .getResources("classpath*:skills/*.skill.md");
             for (var res : resources) {
                 try (var in = res.getInputStream()) {
-                    docs.add(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    documents.add(skillDocument(res.getFilename(),
+                            new String(in.readAllBytes(), StandardCharsets.UTF_8)));
                 }
             }
         } catch (Exception e) {
             log.debug("classpath skill.md 加载失败（跳过）: {}", e.getMessage());
         }
-        return docs;
+        return documents;
     }
 
     // ------------------------------------------------------------ 向量化（RAG 前置）

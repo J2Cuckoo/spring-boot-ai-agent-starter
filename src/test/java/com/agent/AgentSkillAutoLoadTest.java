@@ -27,6 +27,7 @@ class AgentSkillAutoLoadTest {
                     .orElseThrow(() -> new AssertionError("Builder 模式未装配技能注入拦截器"));
             assertThat(inject.skillDocs())
                     .anySatisfy(doc -> assertThat(doc).contains("echo"));
+            assertThat(inject.skillNames()).containsExactly("回显（echo）");
         } finally {
             agent.close();
         }
