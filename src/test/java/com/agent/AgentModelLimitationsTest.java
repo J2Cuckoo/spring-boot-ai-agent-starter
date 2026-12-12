@@ -45,7 +45,7 @@ class AgentModelLimitationsTest {
 
     private static String model(String body) {
         try {
-            return JacksonConfig.mapper().readTree(body).path("model").asText("");
+            return JacksonConfig.text(JacksonConfig.mapper().readTree(body).path("model"), "");
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

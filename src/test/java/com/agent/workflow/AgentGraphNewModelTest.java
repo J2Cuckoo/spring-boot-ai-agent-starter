@@ -125,14 +125,14 @@ class AgentGraphNewModelTest {
         AgentGraph graph = new AgentGraph(agent)
                 .start("score")
                 .condition(c -> c
-                        .when(ctx -> (int) ctx.get("score") >= 60)
+                        .when(ctx -> ((Integer) ctx.get("score")).intValue() >= 60)
                         .then(echo("pass", "通过"))
                         .otherwise(echo("fail", "补考")))
                 .end();   // 输出 = 链路流转内容（命中分支的处理结果）
 
-        String passOut = graph.execute().input("score", 80).output();
+        String passOut = graph.execute().input("score", Integer.valueOf(80)).output();
         assertThat(passOut).isEqualTo("通过");
-        String failOut = graph.execute().input("score", 30).output();
+        String failOut = graph.execute().input("score", Integer.valueOf(30)).output();
         assertThat(failOut).isEqualTo("补考");
     }
 
@@ -144,12 +144,12 @@ class AgentGraphNewModelTest {
                 .node(echo("pass", "通过"))
                 .node(echo("fail", "补考"))
                 .condition(c -> c
-                        .when(ctx -> (int) ctx.get("score") >= 60)
+                        .when(ctx -> ((Integer) ctx.get("score")).intValue() >= 60)
                         .then("pass").otherwise("fail"))
                 .end();
 
-        String passOut = graph.execute().input("score", 80).output();
-        String failOut = graph.execute().input("score", 30).output();
+        String passOut = graph.execute().input("score", Integer.valueOf(80)).output();
+        String failOut = graph.execute().input("score", Integer.valueOf(30)).output();
         assertThat(passOut).isEqualTo("通过");
         assertThat(failOut).isEqualTo("补考");
     }
@@ -160,15 +160,15 @@ class AgentGraphNewModelTest {
         AgentGraph graph = new AgentGraph(agent)
                 .start("score")
                 .condition(c -> c
-                        .when(ctx -> (int) ctx.get("score") >= 60)
+                        .when(ctx -> ((Integer) ctx.get("score")).intValue() >= 60)
                         .then("bonus")                       // 前向引用
                         .otherwise(echo("mark", "低分")))
                 .node(echo("bonus", "奖励"))
                 .end();
 
-        WorkflowContext lowCtx = graph.runContext(Map.of("score", 30));
+        WorkflowContext lowCtx = graph.runContext(Map.of("score", Integer.valueOf(30)));
         assertThat(lowCtx.get("output.mark")).isEqualTo("低分");   // 未命中 then，走 otherwise
-        String highOut = graph.execute().input("score", 80).output();
+        String highOut = graph.execute().input("score", Integer.valueOf(80)).output();
         assertThat(highOut).isEqualTo("奖励");
     }
 
@@ -188,11 +188,11 @@ class AgentGraphNewModelTest {
         AgentGraph graph = new AgentGraph(agent)
                 .start("score")
                 .condition(c -> c
-                        .when(ctx -> (int) ctx.get("score") < 0)
+                        .when(ctx -> ((Integer) ctx.get("score")).intValue() < 0)
                         .then(echo("never", "不可能")))
                 .end();
-        Object out = graph.execute().input("score", 50).output();
-        assertThat(out).isEqualTo(50);   // 缺省 otherwise：流转内容保持输入原样
+        Object out = graph.execute().input("score", Integer.valueOf(50)).output();
+        assertThat(out).isEqualTo(Integer.valueOf(50));   // 缺省 otherwise：流转内容保持输入原样
     }
 
     @Test

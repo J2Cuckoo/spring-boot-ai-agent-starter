@@ -56,7 +56,7 @@ final class SpringDataRedisFacade implements RedisFacade {
     @Override
     public long incr(String key) {
         Long v = template.opsForValue().increment(key);
-        return v == null ? 0 : v;
+        return v == null ? 0L : v.longValue();
     }
 
     @Override
@@ -77,6 +77,6 @@ final class SpringDataRedisFacade implements RedisFacade {
                 overwriteOnMismatch ? "1" : "0",
                 value,
                 String.valueOf(Math.max(1, ttl.toSeconds())));
-        return r != null && r == 1;
+        return r != null && r.longValue() == 1L;
     }
 }

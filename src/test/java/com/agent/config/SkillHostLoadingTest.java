@@ -86,6 +86,28 @@ class SkillHostLoadingTest {
                 });
     }
 
+    @Test
+    void loadsStandardSubdirectorySkillMdRecursively(@TempDir Path dir) throws Exception {
+        Path sub = Files.createDirectories(dir.resolve("alpha-skill"));
+        Files.writeString(sub.resolve("SKILL.md"), """
+                ---
+                name: alpha-skill
+                description: 目录式标准技能文档。
+                triggers:
+                  - 触发词A
+                ---
+                正文规范。
+                """);
+
+        runner.withPropertyValues("spring.agent.skills.paths[0]=" + dir.toAbsolutePath())
+                .run(ctx -> {
+                    SkillTool skillTool = ctx.getBean(SkillTool.class);
+                    assertThat(skillTool.skillIds()).contains("alpha-skill");
+                    assertThat(skillTool.catalog())
+                            .contains("- alpha-skill——目录式标准技能文档。（触发词：触发词A）");
+                });
+    }
+
     /** 宿主用自己的 SkillManager Bean 覆盖默认装配，注册测试技能。 */
     @Configuration(proxyBeanMethods = false)
     static class HostSkillConfig {

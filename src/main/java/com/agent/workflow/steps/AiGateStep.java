@@ -107,7 +107,7 @@ public final class AiGateStep implements WorkflowStep {
             JsonNode node = JacksonConfig.mapper().readTree(stripped);
             pass = node.path("pass").asBoolean(false);
             score = node.path("score").asDouble(0);
-            feedback = node.path("feedback").asText("");
+            feedback = JacksonConfig.text(node.path("feedback"), "");
         } catch (Exception ignored) {
             feedback = "判定输出无法解析，原样返回：" + json;
         }

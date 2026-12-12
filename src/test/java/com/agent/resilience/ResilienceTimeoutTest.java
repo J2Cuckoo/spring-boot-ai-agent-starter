@@ -60,7 +60,7 @@ class ResilienceTimeoutTest {
     @Test
     void disabledDurationsArePassthrough() {
         HeartbeatKeepAlive hb = new HeartbeatKeepAlive(Duration.ZERO, Duration.ZERO);
-        Flux<Integer> source = Flux.just(1, 2);
+        Flux<Integer> source = Flux.just(Integer.valueOf(1), Integer.valueOf(2));
         assertThat(hb.apply(source)).isSameAs(source);
 
         UserTimeoutGuard guard = new UserTimeoutGuard(Duration.ZERO);
@@ -147,7 +147,7 @@ class ResilienceTimeoutTest {
                 .verify();
 
         // 5s(第1次) + ~1s退避 + 5s(第2次) + ~2s退避 -> 第12s截止，远小于 5 次全量重试
-        assertThat(attempts.get()).isBetween(2, 3);
+        assertThat(attempts.get()).isBetween(Integer.valueOf(2), Integer.valueOf(3));
     }
 
     @Test

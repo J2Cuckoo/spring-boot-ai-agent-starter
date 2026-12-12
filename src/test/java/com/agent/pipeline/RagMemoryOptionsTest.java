@@ -57,7 +57,7 @@ class RagMemoryOptionsTest {
         RagInterceptor interceptor = new RagInterceptor(recordingStore(topK), 4);
 
         InterceptorContext c = ctx("openai:m");
-        c.attr(RagInterceptor.OPTIONS_KEY, new RagOptions(2, null));   // .rag().maxResults(2)
+        c.attr(RagInterceptor.OPTIONS_KEY, new RagOptions(Integer.valueOf(2), null));   // .rag().maxResults(2)
 
         ChatRequest req = interceptor.before(ChatRequest.builder()
                 .addMessage(Message.user("查询")).build(), c).block();
@@ -72,7 +72,7 @@ class RagMemoryOptionsTest {
         RagInterceptor interceptor = new RagInterceptor(recordingStore(topK), 4);
 
         InterceptorContext c = ctx("openai:m");
-        c.attr(RagInterceptor.OPTIONS_KEY, new RagOptions(null, 0.5));   // .rag().minScore(0.5)
+        c.attr(RagInterceptor.OPTIONS_KEY, new RagOptions(null, Double.valueOf(0.5)));   // .rag().minScore(0.5)
 
         ChatRequest req = interceptor.before(ChatRequest.builder()
                 .addMessage(Message.user("查询")).build(), c).block();
@@ -150,7 +150,7 @@ class RagMemoryOptionsTest {
 
         InterceptorContext c = ctx("openai:m");
         c.attr(MemoryInterceptor.OPTIONS_KEY,
-                new com.agent.memory.MemoryOptions(false, null, null, null));   // .memory().enabled(false)
+                new com.agent.memory.MemoryOptions(Boolean.FALSE, null, null, null));   // .memory().enabled(false)
 
         ChatRequest req = interceptor.before(ChatRequest.builder()
                 .addMessage(Message.user("hi")).build(), c).block();
@@ -170,13 +170,13 @@ class RagMemoryOptionsTest {
             com.agent.output.Conversation c = agent.chat("q")
                     .rag().maxResults(5).minScore(0.3).end();
             RagOptions options = c.ragOptions();
-            assertThat(options.maxResults()).isEqualTo(5);
-            assertThat(options.minScore()).isEqualTo(0.3);
+            assertThat(options.maxResults()).isEqualTo(Integer.valueOf(5));
+            assertThat(options.minScore()).isEqualTo(Double.valueOf(0.3));
 
             // consumer 形式
             com.agent.output.Conversation c2 = agent.chat("q")
                     .rag(r -> r.maxResults(9));
-            assertThat(c2.ragOptions().maxResults()).isEqualTo(9);
+            assertThat(c2.ragOptions().maxResults()).isEqualTo(Integer.valueOf(9));
 
             // memory DSL
             com.agent.output.Conversation c3 = agent.chat("q")

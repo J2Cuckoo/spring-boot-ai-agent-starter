@@ -94,13 +94,28 @@ public final class ModelConfig {
             return this;
         }
 
+        public Builder temperature(double temperature) {
+            this.temperature = Double.valueOf(temperature);
+            return this;
+        }
+
         public Builder maxTokens(Integer maxTokens) {
             this.maxTokens = maxTokens;
             return this;
         }
 
+        public Builder maxTokens(int maxTokens) {
+            this.maxTokens = Integer.valueOf(maxTokens);
+            return this;
+        }
+
         public Builder stream(Boolean stream) {
             this.stream = stream;
+            return this;
+        }
+
+        public Builder stream(boolean stream) {
+            this.stream = Boolean.valueOf(stream);
             return this;
         }
 
@@ -111,6 +126,11 @@ public final class ModelConfig {
 
         public Builder memoryDatabase(Integer memoryDatabase) {
             this.memoryDatabase = memoryDatabase;
+            return this;
+        }
+
+        public Builder memoryDatabase(int memoryDatabase) {
+            this.memoryDatabase = Integer.valueOf(memoryDatabase);
             return this;
         }
 

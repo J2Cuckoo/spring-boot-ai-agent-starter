@@ -103,11 +103,11 @@ class AnnotatedToolTest {
 
     @Test
     void executeConvertsArgumentsAndSerializesResult() {
-        String out = byName("weather").execute(Map.of("city", "北京", "days", 3, "target", "SHANGHAI"));
+        String out = byName("weather").execute(Map.of("city", "北京", "days", Integer.valueOf(3), "target", "SHANGHAI"));
         assertThat(out).contains("\"city\":\"北京-SHANGHAI-3\"").contains("\"temperature\":25");
 
         // 数字参数自动转换（2.0 → int、Long）
-        assertThat(byName("add").execute(Map.of("a", 2.0, "b", 40))).isEqualTo("42");
+        assertThat(byName("add").execute(Map.of("a", Double.valueOf(2.0), "b", Integer.valueOf(40)))).isEqualTo("42");
         assertThat(byName("echo").execute(Map.of("content", "原样"))).isEqualTo("原样");
         assertThat(byName("noop").execute(Map.of("tag", "x"))).isEqualTo("执行成功");
     }
@@ -155,7 +155,7 @@ class AnnotatedToolTest {
 
         // 执行闭环：executor 已登记处理器
         assertThat(agent.tools().execute(
-                new com.agent.contract.ToolCall("1", "add", Map.of("a", 1, "b", 2)))).isEqualTo("3");
+                new com.agent.contract.ToolCall("1", "add", Map.of("a", Integer.valueOf(1), "b", Integer.valueOf(2))))).isEqualTo("3");
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.agent.protocol.openai;
 
 import com.agent.contract.ChatEvent;
 import com.agent.contract.ErrorCodes;
+import com.agent.serialize.JacksonConfig;
 import com.agent.serialize.ZeroCopyJsonParser;
 import com.agent.transport.SseFrame;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -45,7 +46,7 @@ public final class OpenAIChatEventParser {
             JsonNode err = root.get("error");
             if (err != null && !err.isNull()) {
                 events.add(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
-                        err.path("message").asText("模型侧错误"), false));
+                        JacksonConfig.text(err.path("message"), "模型侧错误"), false));
                 return events;
             }
             JsonNode usage = root.get("usage");
@@ -60,7 +61,7 @@ public final class OpenAIChatEventParser {
                 JsonNode choice = choices.get(0);
                 JsonNode delta = choice.get("delta");
                 if (delta != null) {
-                    String content = delta.path("content").asText(null);
+                    String content = JacksonConfig.text(delta.path("content"), null);
                     if (content != null && !content.isEmpty()) {
                         events.add(ChatEvent.token(content));
                     }
@@ -68,7 +69,7 @@ public final class OpenAIChatEventParser {
                     if (toolCalls != null && toolCalls.isArray()) {
                         for (JsonNode tc : toolCalls) {
                             int index = tc.path("index").asInt(0);
-                            ToolAccumulator acc = tools.computeIfAbsent(index, i -> new ToolAccumulator());
+                            ToolAccumulator acc = tools.computeIfAbsent(Integer.valueOf(index), i -> new ToolAccumulator());
                             if (tc.hasNonNull("id")) {
                                 String id = tc.get("id").asText();
                                 // 部分 OpenAI 兼容平台（如 SiliconFlow/vLLM）后续增量帧会带空串 id，不得覆盖首帧 id
@@ -89,7 +90,7 @@ public final class OpenAIChatEventParser {
                                         }
                                     }
                                 }
-                                String argsDelta = fn.path("arguments").asText("");
+                                String argsDelta = JacksonConfig.text(fn.path("arguments"), "");
                                 if (!argsDelta.isEmpty()) {
                                     if (acc.args.length() + argsDelta.length() > MAX_TOOL_ARGS_CHARS) {
                                         return List.of(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
@@ -109,7 +110,7 @@ public final class OpenAIChatEventParser {
                         events.add(ChatEvent.heartbeat());
                     }
                 }
-                String fr = choice.path("finish_reason").asText(null);
+                String fr = JacksonConfig.text(choice.path("finish_reason"), null);
                 if (fr != null) {
                     finishReason = fr;
                 }

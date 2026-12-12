@@ -2,6 +2,7 @@ package com.agent.protocol.claude;
 
 import com.agent.contract.ChatEvent;
 import com.agent.contract.ErrorCodes;
+import com.agent.serialize.JacksonConfig;
 import com.agent.serialize.ZeroCopyJsonParser;
 import com.agent.transport.SseFrame;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -54,9 +55,9 @@ public final class ClaudeEventParser {
                     JsonNode block = data.path("content_block");
                     int index = data.path("index").asInt(0);
                     if ("tool_use".equals(block.path("type").asText())) {
-                        String name = block.path("name").asText("");
+                        String name = JacksonConfig.text(block.path("name"), "");
                         if (!name.isBlank()) {
-                            tools.put(index, new ToolAccumulator(block.path("id").asText(""), name));
+                            tools.put(Integer.valueOf(index), new ToolAccumulator(JacksonConfig.text(block.path("id"), ""), name));
                             events.add(ChatEvent.heartbeat());
                         }
                     }
@@ -64,16 +65,16 @@ public final class ClaudeEventParser {
                 case "content_block_delta" -> {
                     int index = data.path("index").asInt(0);
                     JsonNode delta = data.path("delta");
-                    String type = delta.path("type").asText("");
+                    String type = JacksonConfig.text(delta.path("type"), "");
                     if ("text_delta".equals(type)) {
-                        String text = delta.path("text").asText("");
+                        String text = JacksonConfig.text(delta.path("text"), "");
                         if (!text.isEmpty()) {
                             events.add(ChatEvent.token(text));
                         }
                     } else if ("input_json_delta".equals(type)) {
-                        ToolAccumulator acc = tools.get(index);
+                        ToolAccumulator acc = tools.get(Integer.valueOf(index));
                         if (acc != null) {
-                            String partial = delta.path("partial_json").asText("");
+                            String partial = JacksonConfig.text(delta.path("partial_json"), "");
                             if (acc.args.length() + partial.length() > MAX_TOOL_ARGS_CHARS) {
                                 return List.of(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
                                         "工具参数超过最大允许长度（" + MAX_TOOL_ARGS_CHARS + " chars）", false));
@@ -81,21 +82,21 @@ public final class ClaudeEventParser {
                             acc.args.append(partial);
                             events.add(new ChatEvent.ToolCallDeltaEvent(index, acc.id, acc.name, partial));
                         }
-                    } else if ("thinking_delta".equals(type) && !delta.path("thinking").asText("").isEmpty()) {
+                    } else if ("thinking_delta".equals(type) && !JacksonConfig.text(delta.path("thinking"), "").isEmpty()) {
                         // 扩展思考增量刷新首包/活跃状态，避免长思考触发首包超时
                         events.add(ChatEvent.heartbeat());
                     }
                 }
                 case "content_block_stop" -> {
                     int index = data.path("index").asInt(0);
-                    ToolAccumulator acc = tools.remove(index);
+                    ToolAccumulator acc = tools.remove(Integer.valueOf(index));
                     if (acc != null) {
                         events.add(new ChatEvent.ToolCallCompleteEvent(index, acc.id, acc.name,
                                 com.agent.tool.ToolCallParser.parse(acc.args.toString())));
                     }
                 }
                 case "message_delta" -> {
-                    stopReason = data.path("delta").path("stop_reason").asText(stopReason);
+                    stopReason = JacksonConfig.text(data.path("delta").path("stop_reason"), stopReason);
                     outputTokens = data.path("usage").path("output_tokens").asInt(outputTokens);
                 }
                 case "message_stop" -> {
@@ -113,7 +114,7 @@ public final class ClaudeEventParser {
                     }
                 }
                 case "error" -> events.add(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
-                        data.path("error").path("message").asText("模型侧错误"), false));
+                        JacksonConfig.text(data.path("error").path("message"), "模型侧错误"), false));
                 default -> {
                     // 未知事件忽略
                 }

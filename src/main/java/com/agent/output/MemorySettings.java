@@ -22,7 +22,7 @@ public final class MemorySettings {
 
     /** 单次调用开启/关闭记忆（仅当全局已装配记忆拦截器时有效）。 */
     public MemorySettings enabled(boolean value) {
-        this.enabled = value;
+        this.enabled = Boolean.valueOf(value);
         return this;
     }
 

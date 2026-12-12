@@ -150,7 +150,7 @@ public class AgentAutoConfiguration {
                 }
                 Integer maxRetries = asInt(cfg.get("max-retries"));
                 if (maxRetries != null) {
-                    builder.maxRetries(maxRetries);
+                    builder.maxRetries(maxRetries.intValue());
                 }
                 if (cfg.get("headers") instanceof Map<?, ?> headers && !headers.isEmpty()) {
                     @SuppressWarnings("unchecked")
@@ -250,8 +250,12 @@ public class AgentAutoConfiguration {
                         }
                         Integer memoryDb = modelCfg.get("memory") instanceof Map<?, ?> mem
                                 ? asInt(((Map<?, ?>) mem).get("database")) : null;
-                        Map<String, Object> extra = modelCfg.get("extra") instanceof Map<?, ?> ex
-                                ? new java.util.LinkedHashMap<>((Map<String, Object>) ex) : Map.of();
+                        Map<String, Object> extra = Map.of();
+                        if (modelCfg.get("extra") instanceof Map<?, ?> ex && !ex.isEmpty()) {
+                            Map<String, Object> copy = new java.util.LinkedHashMap<>();
+                            ex.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                            extra = copy;
+                        }
                         Boolean stream = modelCfg.get("stream") instanceof Boolean b ? b : Boolean.TRUE;
                         registry.registerModel(ModelConfig.builder(alias, providerName, modelName)
                                 .temperature(asDouble(modelCfg.get("temperature")) != null
@@ -316,22 +320,26 @@ public class AgentAutoConfiguration {
     }
 
     /**
-     * 技能工具：启动时加载全部技能（宿主配置路径与 classpath 的 skill.md、已注册技能），
-     * 以 use_skill 工具提供给模型，由模型在交互中按语义自行使用。
+     * 技能工具：启动时加载全部技能（宿主配置路径与 classpath 的 *.skill.md / SKILL.md、已注册技能），
+     * 以 use_skill 工具及触发词/显式激活机制提供给模型。
      */
     @Bean
     @ConditionalOnMissingBean
     public SkillTool skillTool(AgentProperties props, SkillManager skillManager) {
         List<SkillTool.Document> documents = new ArrayList<>();
-        // 1) 宿主配置的路径（文件或目录，目录下扫描 *.skill.md）
+        // 1) 宿主配置的路径（文件或目录，目录下递归扫描 *.skill.md 与 SKILL.md）
         documents.addAll(loadHostSkillPaths(props.getSkills().getPaths()));
-        // 2) 宿主 classpath 的 skills/*.skill.md（SDK 不内置任何 skill.md）
+        // 2) 宿主 classpath 的 skills/**/*.skill.md 与 skills/**/SKILL.md（SDK 不内置任何 skill.md）
         documents.addAll(loadClasspathSkillDocs());
         // 3) 已注册技能（宿主 @Bean 或 SPI 注册）：include-registry=true 时同样提供给模型按语义调用
-        return new SkillTool(documents, props.getSkills().isIncludeRegistry() ? skillManager : null);
+        SkillTool tool = new SkillTool(documents, props.getSkills().isIncludeRegistry() ? skillManager : null);
+        if (!tool.isEmpty()) {
+            log.info("已加载 {} 个技能：{}", Integer.valueOf(tool.skillIds().size()), tool.skillIds());
+        }
+        return tool;
     }
 
-    /** 宿主 skill.md 路径加载：文件直读，目录扫描 *.skill.md；缺失路径跳过并告警。 */
+    /** 宿主 skill.md 路径加载：文件直读，目录递归扫描 *.skill.md 与 SKILL.md；缺失路径跳过。 */
     private List<SkillTool.Document> loadHostSkillPaths(List<String> paths) {
         List<SkillTool.Document> documents = new ArrayList<>();
         if (paths == null) {
@@ -347,15 +355,18 @@ public class AgentAutoConfiguration {
                     continue;
                 }
                 if (java.nio.file.Files.isDirectory(path)) {
-                    try (var stream = java.nio.file.Files.list(path)) {
-                        stream.filter(f -> f.toString().endsWith(".skill.md"))
+                    try (var stream = java.nio.file.Files.walk(path, 4)) {
+                        stream.filter(java.nio.file.Files::isRegularFile)
+                                .filter(AgentAutoConfiguration::isSkillMarkdownFile)
                                 .sorted()
                                 .forEach(f -> readFileOrNull(f)
-                                        .ifPresent(content -> addSkill(documents, f.getFileName().toString(), content)));
+                                        .ifPresent(content -> addSkill(documents, f.getFileName().toString(),
+                                                parentDirName(f), content)));
                     }
                 } else {
                     readFileOrNull(path)
-                            .ifPresent(content -> addSkill(documents, path.getFileName().toString(), content));
+                            .ifPresent(content -> addSkill(documents, path.getFileName().toString(),
+                                    parentDirName(path), content));
                 }
             } catch (Exception e) {
                 log.warn("skill.md 加载失败（跳过）: {} -> {}", p, e.getMessage());
@@ -366,23 +377,70 @@ public class AgentAutoConfiguration {
 
     private List<SkillTool.Document> loadClasspathSkillDocs() {
         List<SkillTool.Document> documents = new ArrayList<>();
-        try {
-            var resources = new PathMatchingResourcePatternResolver()
-                    .getResources("classpath*:skills/*.skill.md");
-            for (var res : resources) {
-                try (var in = res.getInputStream()) {
-                    addSkill(documents, res.getFilename(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
+        java.util.Set<String> seenUrls = new java.util.LinkedHashSet<>();
+        String[] patterns = {
+                "classpath*:skills/**/*.skill.md",
+                "classpath*:skills/**/SKILL.md",
+                "classpath*:skills/**/skill.md"
+        };
+        for (String pattern : patterns) {
+            try {
+                for (var res : resolver.getResources(pattern)) {
+                    if (!res.isReadable()) {
+                        continue;
+                    }
+                    String url = res.getURL().toString();
+                    if (!seenUrls.add(url.toLowerCase(java.util.Locale.ROOT))) {
+                        continue;
+                    }
+                    try (var in = res.getInputStream()) {
+                        addSkill(documents, res.getFilename(), parentDirFromUrl(url),
+                                new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    }
                 }
+            } catch (Exception e) {
+                log.debug("classpath 技能扫描失败（跳过）: {} -> {}", pattern, e.getMessage());
             }
-        } catch (Exception e) {
-            log.debug("classpath skill.md 加载失败（跳过）: {}", e.getMessage());
         }
         return documents;
     }
 
+    private static boolean isSkillMarkdownFile(java.nio.file.Path file) {
+        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".skill.md") || "skill.md".equals(name);
+    }
+
+    private static String parentDirName(java.nio.file.Path file) {
+        java.nio.file.Path parent = file.getParent();
+        if (parent == null || parent.getFileName() == null) {
+            return null;
+        }
+        String dir = parent.getFileName().toString();
+        return "skills".equalsIgnoreCase(dir) ? null : dir;
+    }
+
+    private static String parentDirFromUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        String normalized = url.replace('\\', '/');
+        int lastSlash = normalized.lastIndexOf('/');
+        if (lastSlash <= 0) {
+            return null;
+        }
+        int prevSlash = normalized.lastIndexOf('/', lastSlash - 1);
+        if (prevSlash < 0) {
+            return null;
+        }
+        String dir = normalized.substring(prevSlash + 1, lastSlash);
+        return "skills".equalsIgnoreCase(dir) ? null : dir;
+    }
+
     /** 读入一份 skill.md；空内容的文件不构成技能，跳过。 */
-    private static void addSkill(List<SkillTool.Document> documents, String fileName, String content) {
-        SkillTool.Document document = SkillTool.Document.of(fileName, content);
+    private static void addSkill(List<SkillTool.Document> documents, String fileName,
+                                 String fallbackId, String content) {
+        SkillTool.Document document = SkillTool.Document.of(fileName, fallbackId, content);
         if (document != null) {
             documents.add(document);
         }

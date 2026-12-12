@@ -1,7 +1,6 @@
 package com.agent.contract;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -112,13 +111,28 @@ public final class ChatRequest {
             return this;
         }
 
+        public Builder temperature(double temperature) {
+            this.temperature = Double.valueOf(temperature);
+            return this;
+        }
+
         public Builder maxTokens(Integer maxTokens) {
             this.maxTokens = maxTokens;
             return this;
         }
 
+        public Builder maxTokens(int maxTokens) {
+            this.maxTokens = Integer.valueOf(maxTokens);
+            return this;
+        }
+
         public Builder stream(Boolean stream) {
             this.stream = stream;
+            return this;
+        }
+
+        public Builder stream(boolean stream) {
+            this.stream = Boolean.valueOf(stream);
             return this;
         }
 

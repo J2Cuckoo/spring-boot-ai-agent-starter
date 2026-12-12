@@ -38,6 +38,7 @@ public final class Conversation {
     private Duration requestTimeout;
     private Duration firstTokenTimeout;
     private Duration interEventIdle;
+    private final List<String> skills = new ArrayList<>();
     private final List<ToolSpec> tools = new ArrayList<>();
     /** 显式声明过工具（tool/tools）后不再自动注入全部注册工具。 */
     private boolean explicitTools;
@@ -88,13 +89,13 @@ public final class Conversation {
 
     public Conversation temperature(double t) {
         requireActive();
-        this.temperature = t;
+        this.temperature = Double.valueOf(t);
         return this;
     }
 
     public Conversation maxTokens(int n) {
         requireActive();
-        this.maxTokens = n;
+        this.maxTokens = Integer.valueOf(n);
         return this;
     }
 
@@ -167,6 +168,27 @@ public final class Conversation {
         requireActive();
         this.interEventIdle = timeout;
         return this;
+    }
+
+    /**
+     * 显式指定本次对话运用的已加载技能（按技能标识）：文档技能直接预激活注入上下文并记录日志，
+     * 不受 JSON 输出模式或模型不支持工具调用的限制。
+     */
+    public Conversation skill(String... skillIds) {
+        requireActive();
+        if (skillIds != null) {
+            for (String id : skillIds) {
+                if (id != null && !id.isBlank() && !skills.contains(id.trim())) {
+                    skills.add(id.trim());
+                }
+            }
+        }
+        return this;
+    }
+
+    /** 本次对话显式声明的技能标识列表。 */
+    public List<String> skills() {
+        return List.copyOf(skills);
     }
 
     /** 本次调用的超时覆盖（未设置时返回 {@link TimeoutOverrides#NONE}）。 */

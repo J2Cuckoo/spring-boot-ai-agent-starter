@@ -73,12 +73,12 @@ class AgentAutopilotTest {
     }
 
     private static String model(String requestBody) throws IOException {
-        return JacksonConfig.mapper().readTree(requestBody).path("model").asText("");
+        return JacksonConfig.text(JacksonConfig.mapper().readTree(requestBody).path("model"), "");
     }
 
     private static boolean requestsJsonMode(String requestBody) throws IOException {
-        return "json_object".equals(JacksonConfig.mapper().readTree(requestBody)
-                .path("response_format").path("type").asText(""));
+        return "json_object".equals(JacksonConfig.text(JacksonConfig.mapper().readTree(requestBody)
+                .path("response_format").path("type"), ""));
     }
 
     @Test

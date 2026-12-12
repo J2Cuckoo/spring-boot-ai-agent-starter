@@ -1,6 +1,5 @@
 package com.agent.model;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -151,9 +150,21 @@ public final class Provider {
             return this;
         }
 
+        /** provider 级默认温度，其下未单独配置的模型继承。 */
+        public Builder temperature(double temperature) {
+            this.temperature = Double.valueOf(temperature);
+            return this;
+        }
+
         /** provider 级默认最大 token，其下未单独配置的模型继承。 */
         public Builder maxTokens(Integer maxTokens) {
             this.maxTokens = maxTokens;
+            return this;
+        }
+
+        /** provider 级默认最大 token，其下未单独配置的模型继承。 */
+        public Builder maxTokens(int maxTokens) {
+            this.maxTokens = Integer.valueOf(maxTokens);
             return this;
         }
 

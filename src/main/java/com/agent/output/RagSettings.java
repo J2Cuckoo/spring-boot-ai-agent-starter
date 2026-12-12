@@ -19,13 +19,13 @@ public final class RagSettings {
 
     /** 知识库最多返回 N 条结果（覆盖全局 rag.top-k）。 */
     public RagSettings maxResults(int n) {
-        this.maxResults = n;
+        this.maxResults = Integer.valueOf(n);
         return this;
     }
 
     /** 召回分数下限，低于该分数的命中被过滤（默认不过滤）。 */
     public RagSettings minScore(double score) {
-        this.minScore = score;
+        this.minScore = Double.valueOf(score);
         return this;
     }
 

@@ -24,7 +24,7 @@ public final class LoggingInterceptor implements Interceptor {
     @Override
     public Mono<ChatRequest> before(ChatRequest in, InterceptorContext ctx) {
         log.debug("[{}] -> {} messages={} tools={}", ctx.namespace(), ctx.conversationId(),
-                in.messages().size(), in.tools().size());
+                Integer.valueOf(in.messages().size()), Integer.valueOf(in.tools().size()));
         return Mono.just(in);
     }
 

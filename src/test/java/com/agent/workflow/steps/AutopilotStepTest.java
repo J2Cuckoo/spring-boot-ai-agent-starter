@@ -218,7 +218,7 @@ class AutopilotStepTest {
         assertThat(ctx.get("out")).isEqualTo(RESULT);
         assertThat(ctx.get("output.autopilot")).isEqualTo(RESULT);
         assertThat(ctx.flow()).isEqualTo(RESULT);
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.TRUE);
         assertThat(ctx.get("autopilot.criteria")).isEqualTo(List.of("拿到检索结果", "拿到译文"));
         assertThat(ctx.get("autopilot.results")).isEqualTo(Map.of("t1-1", "search 完成", "t1-2", "translate 完成"));
         // 整合提示词带主任务与全部子任务的完整结果（普通文本）；标准全部满足时不带缺口说明
@@ -302,7 +302,7 @@ class AutopilotStepTest {
 
         assertThat(model.promptsContaining(PLAN)).hasSize(2);
         assertThat(ctx.get("out")).isEqualTo("尽力给出的结论");
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.FALSE);
         // 未完成：整合时要求对缺口如实说明
         assertThat(model.promptContaining(SYNTHESIZE)).contains("以下标准尚未满足").contains("必须拿到检索结果");
         assertThat(summaries(events)).last().isEqualTo("编排结束：标准满足 0/1，共执行 0 个子任务，连续 2 轮未拆解出子任务");
@@ -329,7 +329,7 @@ class AutopilotStepTest {
                 .contains("已执行子任务：\nt1-1 搜索：完成\nsearch 完成\n");
         // 轮数耗尽：仍整合输出并说明缺口，完成标记为 false
         assertThat(ctx.get("out")).isEqualTo("基于已有结果的结论");
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.FALSE);
         assertThat(skill.windows).hasSize(2);
         assertThat(summaries(events)).last().isEqualTo("编排结束：标准满足 0/1，共执行 2 个子任务，达到最大轮数 2");
     }
@@ -414,7 +414,7 @@ class AutopilotStepTest {
         assertThat(elapsedMs).isLessThan(1000);
         assertThat(a.windows.get(0)[1]).isGreaterThan(b.windows.get(0)[0]);
         assertThat(ctx.get("out")).isEqualTo(RESULT);
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.TRUE);
     }
 
     @Test
@@ -438,7 +438,7 @@ class AutopilotStepTest {
         assertThat(b.windows).hasSize(1);
         assertThat(a.windows.get(0)[1]).isLessThanOrEqualTo(b.windows.get(0)[0]);
         assertThat(ctx.get("out")).isEqualTo(RESULT);
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.TRUE);
     }
 
     @Test
@@ -459,7 +459,7 @@ class AutopilotStepTest {
 
         // 失败子任务不中断编排，失败原因回灌给下一轮拆解；节点照常整合输出
         assertThat(ctx.get("out")).isEqualTo("尽力结论");
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(false);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.FALSE);
         assertThat(results(ctx)).containsEntry("t1-1", "失败：异常: boom").containsEntry("t1-2", "fine 完成");
         assertThat(ctx.get("autopilot.result.t1-1")).isEqualTo("异常: boom");
         assertThat(summaries(events)).contains("子任务「坏任务」失败：异常: boom", "子任务「好任务」完成：fine 完成");
@@ -484,7 +484,7 @@ class AutopilotStepTest {
         // 未声明 goals 的子任务按服务全部未满足标准处理：其结果进入核验证据
         assertThat(model.promptContaining(VERIFY)).contains("search 完成");
         assertThat(ctx.get("out")).isEqualTo(RESULT);
-        assertThat(ctx.get("autopilot.completed")).isEqualTo(true);
+        assertThat(ctx.get("autopilot.completed")).isEqualTo(Boolean.TRUE);
     }
 
     @Test

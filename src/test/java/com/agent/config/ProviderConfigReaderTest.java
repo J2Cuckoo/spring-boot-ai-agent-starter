@@ -4,9 +4,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.core.env.StandardEnvironment;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.LIST;
 
 class ProviderConfigReaderTest {
 
@@ -32,7 +34,7 @@ class ProviderConfigReaderTest {
         System.out.println("PROVIDERS=" + providers);
         assertThat(providers).containsKeys("deepseek", "openai");
         assertThat(providers.get("deepseek").get("models"))
-                .asList().hasSize(2).contains("deepseek-v4-flash");
-        assertThat(providers.get("openai").get("models")).asList().hasSize(2);
+                .asInstanceOf(LIST).hasSize(2).contains("deepseek-v4-flash");
+        assertThat((List<?>) providers.get("openai").get("models")).hasSize(2);
     }
 }

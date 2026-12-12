@@ -235,6 +235,39 @@ class AgentSkillUseTest {
         }
     }
 
+    @Test
+    void explicitSkillAndTriggerWorkInJsonStructuredOutputMode() throws Exception {
+        String md = """
+                ---
+                name: story-plan
+                description: 故事立项技能
+                triggers:
+                  - 立项整合
+                ---
+                # 故事立项
+                必须输出规范书名。
+                """;
+        SkillTool skills = new SkillTool(List.of(SkillTool.Document.of("SKILL.md", null, md)), null);
+        // 模拟 JSON 约束模式下模型不发 tool_call 直接输出 JSON（各平台 json_object 常见行为）
+        try (LocalPlatform platform = LocalPlatform.start((streaming, body) ->
+                LocalPlatform.Reply.chat("{\"title\":\"星海纪元\"}"));
+             Agent agent = agent(platform, skills);
+             LogCapture logs = new LogCapture(SkillTool.class)) {
+            // 1) 显式 .skill("story-plan") 在 write(Class) JSON 模式下直接激活并打日志
+            JsonNode explicit = agent.chat("整理一下").skill("story-plan").write(JsonNode.class);
+            assertThat(explicit.path("title").asText()).isEqualTo("星海纪元");
+            assertThat(platform.requests().get(0)).contains("必须输出规范书名。");
+            assertThat(logs.messages()).containsExactly("使用技能：故事立项（story-plan）");
+
+            // 2) 未显式调用 .skill，但命中 triggers 时同样自动激活并打日志
+            JsonNode triggered = agent.chat("请帮我立项整合").write(JsonNode.class);
+            assertThat(triggered.path("title").asText()).isEqualTo("星海纪元");
+            assertThat(platform.requests().get(1)).contains("必须输出规范书名。");
+            assertThat(logs.messages()).containsExactly(
+                    "使用技能：故事立项（story-plan）", "使用技能：故事立项（story-plan）");
+        }
+    }
+
     private static ApplicationContextRunner spring(LocalPlatform platform) {
         return new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))

@@ -9,7 +9,6 @@ import com.agent.contract.ToolSpec;
 import com.agent.model.ModelConfig;
 import com.agent.model.Provider;
 import com.agent.model.ProviderType;
-import com.agent.pipeline.Interceptor;
 import com.agent.protocol.ProtocolAdapter;
 import com.agent.serialize.JacksonConfig;
 import com.agent.transport.FrameMode;
@@ -147,9 +146,9 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
             int toolIndex = 0;
             for (JsonNode item : root.path("output")) {
                 if ("function_call".equals(item.path("type").asText())) {
-                    String name = item.path("name").asText("");
+                    String name = JacksonConfig.text(item.path("name"), "");
                     if (!name.isBlank()) {
-                        String callId = item.path("call_id").asText(item.path("id").asText(""));
+                        String callId = JacksonConfig.text(item.path("call_id"), JacksonConfig.text(item.path("id"), ""));
                         toolEvents.add(new ChatEvent.ToolCallCompleteEvent(
                                 toolIndex++, callId, name,
                                 com.agent.tool.ToolCallParser.parse(item.path("arguments"))));

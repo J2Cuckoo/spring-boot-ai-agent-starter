@@ -239,9 +239,17 @@ public final class Agent implements AutoCloseable {
             ctx.attr("memory.userPrompt", userPrompt);
         }
         if (conversation != null) {
-            // 请求级 RAG / 记忆选项：经上下文传递给对应功能拦截器
+            // 请求级 RAG / 记忆 / 显式技能选项：经上下文传递给对应功能拦截器
             ctx.attr(com.agent.pipeline.impl.RagInterceptor.OPTIONS_KEY, conversation.ragOptions());
             ctx.attr(com.agent.pipeline.impl.MemoryInterceptor.OPTIONS_KEY, conversation.memoryOptions());
+            if (!conversation.skills().isEmpty()) {
+                boolean hasSkillTool = pipeline.interceptors().stream().anyMatch(i -> i instanceof SkillTool);
+                if (!hasSkillTool) {
+                    return Flux.error(new IllegalStateException("指定了技能 " + conversation.skills()
+                            + "，但当前未加载任何技能（请检查 spring.agent.skills.paths 或 classpath:skills/）"));
+                }
+                ctx.attr(SkillTool.EXPLICIT_SKILLS_KEY, conversation.skills());
+            }
         }
         if (overrides != null && !overrides.isEmpty()) {
             ctx.attr(TimeoutOverrides.CTX_KEY, overrides);

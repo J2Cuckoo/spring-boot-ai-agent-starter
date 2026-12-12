@@ -15,8 +15,8 @@ public final class SdkSchedulers {
 
     private static final Scheduler IO = Schedulers.newBoundedElastic(
             Integer.getInteger("agent.io.threads",
-                    Math.max(32, Runtime.getRuntime().availableProcessors() * 8)),
-            Integer.getInteger("agent.io.queue", 4096),
+                    Math.max(32, Runtime.getRuntime().availableProcessors() * 8)).intValue(),
+            Integer.getInteger("agent.io.queue", 4096).intValue(),
             "agent-io",
             60,
             true);

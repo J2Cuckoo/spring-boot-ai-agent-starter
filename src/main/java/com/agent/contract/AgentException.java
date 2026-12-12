@@ -5,6 +5,8 @@ package com.agent.contract;
  */
 public class AgentException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
     private final String code;
     private final boolean retryable;
 

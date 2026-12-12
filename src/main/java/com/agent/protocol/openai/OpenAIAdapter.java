@@ -132,19 +132,19 @@ public final class OpenAIAdapter implements com.agent.protocol.ProtocolAdapter {
             JsonNode root = JacksonConfig.mapper().readTree(response.body());
             JsonNode choice = root.path("choices").path(0);
             JsonNode message = choice.path("message");
-            String content = message.path("content").asText("");
+            String content = JacksonConfig.text(message.path("content"), "");
             if (content != null && !content.isEmpty()) {
                 events.add(ChatEvent.token(content));
             }
             int fallbackIndex = 0;
             for (JsonNode tc : message.path("tool_calls")) {
-                String name = tc.path("function").path("name").asText("");
+                String name = JacksonConfig.text(tc.path("function").path("name"), "");
                 if (name.isBlank()) {
                     continue;
                 }
                 events.add(new ChatEvent.ToolCallCompleteEvent(
                         tc.path("index").asInt(fallbackIndex++),
-                        tc.path("id").asText(""),
+                        JacksonConfig.text(tc.path("id"), ""),
                         name,
                         com.agent.tool.ToolCallParser.parse(tc.path("function").path("arguments"))));
             }
@@ -155,7 +155,7 @@ public final class OpenAIAdapter implements com.agent.protocol.ProtocolAdapter {
                         usage.path("completion_tokens").asInt(0),
                         usage.path("total_tokens").asInt(0)));
             }
-            events.add(new ChatEvent.DoneEvent(choice.path("finish_reason").asText("stop")));
+            events.add(new ChatEvent.DoneEvent(JacksonConfig.text(choice.path("finish_reason"), "stop")));
             return Flux.fromIterable(events);
         } catch (Exception e) {
             return Flux.error(new com.agent.contract.AgentException(

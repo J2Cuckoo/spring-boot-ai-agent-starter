@@ -21,7 +21,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -49,7 +48,7 @@ public final class ClaudeAdapter implements ProtocolAdapter {
         body.put("model", model.modelName());
         // Claude 要求 max_tokens 必填
         Integer maxTokens = request.maxTokens() != null ? request.maxTokens() : model.maxTokens();
-        body.put("max_tokens", maxTokens == null ? 4096 : maxTokens);
+        body.put("max_tokens", maxTokens == null ? 4096 : maxTokens.intValue());
         Double temperature = request.temperature() != null ? request.temperature() : model.temperature();
         if (temperature != null) {
             body.put("temperature", temperature);
@@ -153,10 +152,10 @@ public final class ClaudeAdapter implements ProtocolAdapter {
                 if ("text".equals(type)) {
                     text.append(block.path("text").asText());
                 } else if ("tool_use".equals(type)) {
-                    String name = block.path("name").asText("");
+                    String name = JacksonConfig.text(block.path("name"), "");
                     if (!name.isBlank()) {
                         toolEvents.add(new ChatEvent.ToolCallCompleteEvent(index++,
-                                block.path("id").asText(""), name,
+                                JacksonConfig.text(block.path("id"), ""), name,
                                 com.agent.tool.ToolCallParser.parse(block.path("input"))));
                     }
                 }
@@ -168,7 +167,7 @@ public final class ClaudeAdapter implements ProtocolAdapter {
             int in = root.path("usage").path("input_tokens").asInt(0);
             int out = root.path("usage").path("output_tokens").asInt(0);
             events.add(new ChatEvent.UsageEvent(in, out, in + out));
-            events.add(new ChatEvent.DoneEvent(root.path("stop_reason").asText("stop")));
+            events.add(new ChatEvent.DoneEvent(JacksonConfig.text(root.path("stop_reason"), "stop")));
             return Flux.fromIterable(events);
         } catch (Exception e) {
             return Flux.error(new AgentException(ErrorCodes.MODEL_ERROR,

@@ -8,6 +8,7 @@ import io.milvus.param.ConnectParam;
 import io.milvus.param.IndexType;
 import io.milvus.param.MetricType;
 import io.milvus.param.R;
+import io.milvus.param.collection.CollectionSchemaParam;
 import io.milvus.param.collection.CreateCollectionParam;
 import io.milvus.param.collection.FieldType;
 import io.milvus.param.collection.FlushParam;
@@ -82,9 +83,9 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
             client.createCollection(CreateCollectionParam.newBuilder()
                     .withCollectionName(collection)
                     .withShardsNum(1)
-                    .addFieldType(idField)
-                    .addFieldType(textField)
-                    .addFieldType(vectorField)
+                    .withSchema(CollectionSchemaParam.newBuilder()
+                            .withFieldTypes(List.of(idField, textField, vectorField))
+                            .build())
                     .build());
             client.createIndex(CreateIndexParam.newBuilder()
                     .withCollectionName(collection)
@@ -148,7 +149,7 @@ public final class MilvusRagStore implements RagStore, AutoCloseable {
                     .withMetricType(MetricType.COSINE)
                     .withOutFields(List.of(TEXT_FIELD))
                     .withFloatVectors(List.of(vector))
-                    .withTopK(Math.max(1, topK))
+                    .withTopK(Integer.valueOf(Math.max(1, topK)))
                     .withParams("{\"nprobe\":16}")
                     .build());
         } catch (Exception e) {

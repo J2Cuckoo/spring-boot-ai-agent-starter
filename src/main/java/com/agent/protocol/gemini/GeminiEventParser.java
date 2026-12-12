@@ -2,6 +2,7 @@ package com.agent.protocol.gemini;
 
 import com.agent.contract.ChatEvent;
 import com.agent.contract.ErrorCodes;
+import com.agent.serialize.JacksonConfig;
 import com.agent.serialize.ZeroCopyJsonParser;
 import com.agent.transport.SseFrame;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -22,12 +23,12 @@ public final class GeminiEventParser {
         List<ChatEvent> events = new ArrayList<>(3);
         if (root.has("error")) {
             events.add(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
-                    root.path("error").path("message").asText("模型侧错误"), false));
+                    JacksonConfig.text(root.path("error").path("message"), "模型侧错误"), false));
             return events;
         }
         JsonNode candidate = root.path("candidates").path(0);
         for (JsonNode part : candidate.path("content").path("parts")) {
-            String text = part.path("text").asText(null);
+            String text = JacksonConfig.text(part.path("text"), null);
             if (text != null && !text.isEmpty()) {
                 if (part.path("thought").asBoolean(false)) {
                     // Gemini 思考模型推理片段刷新活跃状态，不污染正文输出
@@ -39,7 +40,7 @@ public final class GeminiEventParser {
             }
             JsonNode fc = part.get("functionCall");
             if (fc != null && !fc.isNull()) {
-                String name = fc.path("name").asText("");
+                String name = JacksonConfig.text(fc.path("name"), "");
                 if (!name.isBlank()) {
                     // Gemini 无 call id，以工具名充当 id，functionResponse 回填时直接使用
                     events.add(new ChatEvent.ToolCallCompleteEvent(toolIndex++, name, name,
@@ -54,7 +55,7 @@ public final class GeminiEventParser {
                     usage.path("candidatesTokenCount").asInt(0),
                     usage.path("totalTokenCount").asInt(0)));
         }
-        String finish = candidate.path("finishReason").asText(null);
+        String finish = JacksonConfig.text(candidate.path("finishReason"), null);
         if (finish != null && !doneEmitted) {
             events.add(new ChatEvent.DoneEvent(finish));
             doneEmitted = true;

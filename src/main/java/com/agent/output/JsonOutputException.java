@@ -8,6 +8,8 @@ import com.agent.contract.ErrorCodes;
  */
 public final class JsonOutputException extends AgentException {
 
+    private static final long serialVersionUID = 1L;
+
     private final String rawOutput;
 
     public JsonOutputException(String message, String rawOutput) {

@@ -58,7 +58,7 @@ public final class AutopilotIntent implements IntentSpec {
 
     /** 最大编排轮数，缺省 {@link AutopilotStep#DEFAULT_MAX_ROUNDS}。 */
     public AutopilotIntent maxRounds(int maxRounds) {
-        this.maxRounds = maxRounds;
+        this.maxRounds = Integer.valueOf(maxRounds);
         return this;
     }
 
@@ -70,7 +70,7 @@ public final class AutopilotIntent implements IntentSpec {
         if (outputKey == null || outputKey.isBlank()) {
             throw new IllegalArgumentException("自主编排节点 " + resolvedKey + " 缺少输出键（.output(...)）");
         }
-        int rounds = maxRounds == null ? AutopilotStep.DEFAULT_MAX_ROUNDS : maxRounds;
+        int rounds = maxRounds == null ? AutopilotStep.DEFAULT_MAX_ROUNDS : maxRounds.intValue();
         return new AutopilotStep(defaultAgent, model, inputKey, outputKey, rounds);
     }
 

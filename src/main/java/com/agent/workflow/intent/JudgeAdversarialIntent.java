@@ -69,14 +69,14 @@ public final class JudgeAdversarialIntent implements IntentSpec {
 
     /** 最大迭代轮数，缺省 5。 */
     public JudgeAdversarialIntent maxIterations(int maxIterations) {
-        this.maxIterations = maxIterations;
+        this.maxIterations = Integer.valueOf(maxIterations);
         return this;
     }
 
     @Override
     public WorkflowStep buildStep(String resolvedKey, com.agent.Agent defaultAgent, NodeBinder binder) {
         return new JudgeAdversarialStep(defaultAgent, judge, sideA, sideB,
-                maxIterations == null ? 5 : maxIterations,
+                maxIterations == null ? 5 : maxIterations.intValue(),
                 "output." + resolvedKey);
     }
 

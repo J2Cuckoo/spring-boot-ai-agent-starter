@@ -195,4 +195,70 @@ class SkillToolTest {
         assertThat(verbose.description()).hasSize(201).endsWith("…");
         assertThat(verbose.content()).contains("长".repeat(300));
     }
+
+    @Test
+    void yamlFrontmatterParsesNameDescriptionTriggersAndBody() {
+        String md = """
+                ---
+                name: project-plan
+                description: 灵感立项与故事拆线说明。
+                version: 1.0
+                triggers:
+                  - 一句话灵感
+                  - 立项整合
+                downstream:
+                  - skill: next-step
+                    role: 后续输入
+                ---
+
+                # 灵感立项
+                这里是具体执行规范。
+                """;
+        // 标准目录结构 SKILL.md：id 取 frontmatter name，展示名取正文标题，description 不再被误解析为 ---
+        SkillTool.Document doc = SkillTool.Document.of("SKILL.md", "fallback-dir", md);
+        assertThat(doc).isNotNull();
+        assertThat(doc.id()).isEqualTo("project-plan");
+        assertThat(doc.name()).isEqualTo("灵感立项");
+        assertThat(doc.description()).isEqualTo("灵感立项与故事拆线说明。");
+        assertThat(doc.triggers()).containsExactly("一句话灵感", "立项整合");
+        assertThat(doc.content()).startsWith("# 灵感立项").doesNotContain("version: 1.0");
+
+        SkillTool tool = new SkillTool(List.of(doc), null);
+        assertThat(tool.catalog())
+                .contains("- project-plan：灵感立项——灵感立项与故事拆线说明。（触发词：一句话灵感、立项整合）");
+    }
+
+    @Test
+    void triggersAutoActivateSkillEvenWithoutToolsAndLogUsage() {
+        String md = """
+                ---
+                name: plan-skill
+                description: 项目规划技能
+                triggers: [立项整合, 故事灵感线]
+                ---
+                请按三步整合项目。
+                """;
+        SkillTool tool = new SkillTool(List.of(SkillTool.Document.of("SKILL.md", null, md)), null);
+
+        // 命中触发词：即便请求处于无工具模式（如模型不支持工具或 JSON 模式），也能自动预激活并打印日志
+        try (LogCapture logs = new LogCapture(SkillTool.class)) {
+            InterceptorContext context = ctx();
+            ChatRequest hit = ChatRequest.builder()
+                    .addMessage(Message.user("帮我做一次立项整合"))
+                    .responseFormat("json")
+                    .build();
+            ChatRequest out = tool.before(hit, context).block();
+            assertThat(out.messages().get(0).content()).contains("请按三步整合项目。");
+            assertThat(logs.messages()).containsExactly("使用技能：plan-skill");
+            assertThat(context.<List<String>>attr(SkillTool.USED_SKILLS_KEY)).containsExactly("plan-skill");
+        }
+
+        // 未命中触发词：不预激活、不打日志
+        try (LogCapture logs = new LogCapture(SkillTool.class)) {
+            ChatRequest miss = ChatRequest.builder().addMessage(Message.user("今天天气真好")).build();
+            ChatRequest out = tool.before(miss, ctx()).block();
+            assertThat(out.messages()).isEqualTo(miss.messages());
+            assertThat(logs.messages()).isEmpty();
+        }
+    }
 }

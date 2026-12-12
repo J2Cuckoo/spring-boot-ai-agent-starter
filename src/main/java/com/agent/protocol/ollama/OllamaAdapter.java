@@ -20,7 +20,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -120,16 +119,16 @@ public final class OllamaAdapter implements ProtocolAdapter {
             JsonNode root = JacksonConfig.mapper().readTree(response.body());
             List<ChatEvent> events = new ArrayList<>(3);
             JsonNode message = root.path("message");
-            String content = message.path("content").asText("");
+            String content = JacksonConfig.text(message.path("content"), "");
             if (!content.isEmpty()) {
                 events.add(ChatEvent.token(content));
             }
             int toolIndex = 0;
             for (JsonNode tc : message.path("tool_calls")) {
                 JsonNode fn = tc.path("function");
-                String name = fn.path("name").asText("");
+                String name = JacksonConfig.text(fn.path("name"), "");
                 if (!name.isBlank()) {
-                    String id = tc.path("id").asText(name);
+                    String id = JacksonConfig.text(tc.path("id"), name);
                     events.add(new ChatEvent.ToolCallCompleteEvent(
                             toolIndex++, id.isBlank() ? name : id, name,
                             com.agent.tool.ToolCallParser.parse(fn.path("arguments"))));

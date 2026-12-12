@@ -2,6 +2,7 @@ package com.agent.protocol.openai;
 
 import com.agent.contract.ChatEvent;
 import com.agent.contract.ErrorCodes;
+import com.agent.serialize.JacksonConfig;
 import com.agent.serialize.ZeroCopyJsonParser;
 import com.agent.transport.SseFrame;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -46,18 +47,18 @@ public final class OpenAIResponsesEventParser {
             String event = frame.event() == null ? "" : frame.event();
             JsonNode data = ZeroCopyJsonParser.readTree(frame.data());
             if (event.isEmpty()) {
-                event = data.path("type").asText("");
+                event = JacksonConfig.text(data.path("type"), "");
             }
             List<ChatEvent> events = new ArrayList<>(2);
             switch (event) {
                 case "response.output_text.delta" -> {
-                    String delta = data.path("delta").asText("");
+                    String delta = JacksonConfig.text(data.path("delta"), "");
                     if (!delta.isEmpty()) {
                         events.add(ChatEvent.token(delta));
                     }
                 }
                 case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> {
-                    if (!data.path("delta").asText("").isEmpty()) {
+                    if (!JacksonConfig.text(data.path("delta"), "").isEmpty()) {
                         events.add(ChatEvent.heartbeat());
                     }
                 }
@@ -65,20 +66,20 @@ public final class OpenAIResponsesEventParser {
                     JsonNode item = data.path("item");
                     if ("function_call".equals(item.path("type").asText())) {
                         int idx = data.path("output_index").asInt(tools.size());
-                        ToolAccumulator acc = tools.computeIfAbsent(idx, ToolAccumulator::new);
-                        String itemId = item.path("id").asText("");
+                        ToolAccumulator acc = tools.computeIfAbsent(Integer.valueOf(idx), i -> new ToolAccumulator(i.intValue()));
+                        String itemId = JacksonConfig.text(item.path("id"), "");
                         if (!itemId.isEmpty()) {
-                            itemIdToIndex.put(itemId, idx);
+                            itemIdToIndex.put(itemId, Integer.valueOf(idx));
                         }
-                        String callId = item.path("call_id").asText(itemId);
+                        String callId = JacksonConfig.text(item.path("call_id"), itemId);
                         if (!callId.isEmpty()) {
                             acc.callId = callId;
                         }
-                        String name = item.path("name").asText("");
+                        String name = JacksonConfig.text(item.path("name"), "");
                         if (!name.isEmpty()) {
                             acc.name = name;
                         }
-                        String initialArgs = item.path("arguments").asText("");
+                        String initialArgs = JacksonConfig.text(item.path("arguments"), "");
                         if (!initialArgs.isEmpty() && acc.args.isEmpty()) {
                             acc.args.append(initialArgs);
                         }
@@ -87,7 +88,7 @@ public final class OpenAIResponsesEventParser {
                 }
                 case "response.function_call_arguments.delta" -> {
                     ToolAccumulator acc = resolveTool(data);
-                    String delta = data.path("delta").asText("");
+                    String delta = JacksonConfig.text(data.path("delta"), "");
                     if (acc != null && !delta.isEmpty()) {
                         if (acc.args.length() + delta.length() > MAX_TOOL_ARGS_CHARS) {
                             return List.of(ChatEvent.error(ErrorCodes.MODEL_ERROR,
@@ -100,7 +101,7 @@ public final class OpenAIResponsesEventParser {
                 case "response.function_call_arguments.done" -> {
                     ToolAccumulator acc = resolveTool(data);
                     if (acc != null && !acc.emitted) {
-                        String finalArgs = data.path("arguments").asText("");
+                        String finalArgs = JacksonConfig.text(data.path("arguments"), "");
                         if (!finalArgs.isEmpty()) {
                             acc.args.setLength(0);
                             acc.args.append(finalArgs);
@@ -111,15 +112,15 @@ public final class OpenAIResponsesEventParser {
                 case "response.output_item.done" -> {
                     JsonNode item = data.path("item");
                     if ("function_call".equals(item.path("type").asText())) {
-                        int idx = data.path("output_index").asInt(
-                                itemIdToIndex.getOrDefault(item.path("id").asText(""), tools.size()));
-                        ToolAccumulator acc = tools.computeIfAbsent(idx, ToolAccumulator::new);
+                        Integer mapped = itemIdToIndex.get(JacksonConfig.text(item.path("id"), ""));
+                        int idx = data.path("output_index").asInt(mapped != null ? mapped.intValue() : tools.size());
+                        ToolAccumulator acc = tools.computeIfAbsent(Integer.valueOf(idx), i -> new ToolAccumulator(i.intValue()));
                         if (!acc.emitted) {
-                            String callId = item.path("call_id").asText(item.path("id").asText(""));
+                            String callId = JacksonConfig.text(item.path("call_id"), JacksonConfig.text(item.path("id"), ""));
                             if (!callId.isEmpty()) {
                                 acc.callId = callId;
                             }
-                            String name = item.path("name").asText("");
+                            String name = JacksonConfig.text(item.path("name"), "");
                             if (!name.isEmpty()) {
                                 acc.name = name;
                             }
@@ -150,9 +151,9 @@ public final class OpenAIResponsesEventParser {
                     doneEmitted = true;
                 }
                 case "response.failed" -> events.add(ChatEvent.error(ErrorCodes.MODEL_ERROR,
-                        data.path("response").path("error").path("message").asText("响应失败"), false));
+                        JacksonConfig.text(data.path("response").path("error").path("message"), "响应失败"), false));
                 case "error" -> events.add(ChatEvent.error(ErrorCodes.MODEL_ERROR,
-                        data.path("message").asText("响应错误"), false));
+                        JacksonConfig.text(data.path("message"), "响应错误"), false));
                 default -> {
                     // 其他生命周期事件忽略
                 }
@@ -178,12 +179,12 @@ public final class OpenAIResponsesEventParser {
     }
 
     private ToolAccumulator resolveTool(JsonNode data) {
-        String itemId = data.path("item_id").asText("");
+        String itemId = JacksonConfig.text(data.path("item_id"), "");
         if (!itemId.isEmpty() && itemIdToIndex.containsKey(itemId)) {
             return tools.get(itemIdToIndex.get(itemId));
         }
         if (data.has("output_index")) {
-            return tools.get(data.path("output_index").asInt(0));
+            return tools.get(Integer.valueOf(data.path("output_index").asInt(0)));
         }
         return null;
     }

@@ -127,10 +127,10 @@ public final class JudgeAdversarialStep implements WorkflowStep {
             return new Judgement(
                     node.path("passA").asBoolean(false),
                     node.path("passB").asBoolean(false),
-                    node.path("prosA").asText(""),
-                    node.path("consA").asText(""),
-                    node.path("prosB").asText(""),
-                    node.path("consB").asText(""));
+                    JacksonConfig.text(node.path("prosA"), ""),
+                    JacksonConfig.text(node.path("consA"), ""),
+                    JacksonConfig.text(node.path("prosB"), ""),
+                    JacksonConfig.text(node.path("consB"), ""));
         } catch (Exception e) {
             return new Judgement(false, false, "", json, "", "");
         }

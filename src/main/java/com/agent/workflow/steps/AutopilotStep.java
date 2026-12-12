@@ -394,7 +394,7 @@ public final class AutopilotStep implements WorkflowStep {
                     ? base
                     : base + GAP_INSTRUCTION.formatted(standardsText(unmet()));
             Flux<ChatEvent> events = modelCall != null
-                    ? Mono.fromCallable(() -> (ChatEvent) ChatEvent.token(modelCall.apply(prompt)))
+                    ? Mono.fromCallable(() -> ChatEvent.token(modelCall.apply(prompt)))
                             .subscribeOn(SdkSchedulers.io()).flux()
                     : agent.executeEvents(chat(prompt), true);
             StringBuilder content = new StringBuilder();
@@ -430,7 +430,7 @@ public final class AutopilotStep implements WorkflowStep {
         private List<String> parseCriteria(JsonNode node) {
             List<String> out = new ArrayList<>();
             for (JsonNode c : array(node, "criteria")) {
-                String text = c.asText("").trim();
+                String text = JacksonConfig.text(c, "").trim();
                 if (!text.isEmpty()) {
                     out.add(text);
                 }
@@ -449,18 +449,18 @@ public final class AutopilotStep implements WorkflowStep {
                 if (tasks.size() >= MAX_SUBTASKS_PER_ROUND) {
                     break;
                 }
-                String title = item.path("title").asText("").trim();
+                String title = JacksonConfig.text(item.path("title"), "").trim();
                 if (!item.isObject() || title.isEmpty()) {
                     continue;
                 }
-                String id = uniqueId(item.path("id").asText(""), ids, "t" + round + "-" + (tasks.size() + 1));
+                String id = uniqueId(JacksonConfig.text(item.path("id"), ""), ids, "t" + round + "-" + (tasks.size() + 1));
                 List<Integer> goals = integers(item.path("goals"), criteria.size());
                 if (goals.isEmpty()) {
                     goals.addAll(unmet);   // 未声明服务哪条标准：按服务全部未满足标准处理
                 }
                 List<String> dependsOn = texts(item.path("dependsOn"));
                 dependsOn.remove(id);
-                tasks.add(new SubTask(id, title, item.path("skill").asText("").trim(),
+                tasks.add(new SubTask(id, title, JacksonConfig.text(item.path("skill"), "").trim(),
                         args(item.path("args")), goals, dependsOn));
             }
             Set<String> known = new LinkedHashSet<>(records.keySet());
@@ -570,10 +570,10 @@ public final class AutopilotStep implements WorkflowStep {
             List<String> out = new ArrayList<>();
             if (node.isArray()) {
                 for (JsonNode n : node) {
-                    addText(out, n.asText(""));
+                    addText(out, JacksonConfig.text(n, ""));
                 }
             } else {
-                addText(out, node.asText(""));
+                addText(out, JacksonConfig.text(node, ""));
             }
             return out;
         }

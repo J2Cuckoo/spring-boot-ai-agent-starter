@@ -75,7 +75,7 @@ class ChatEventParserTest {
         assertThat(blockStop).hasSize(1);
         ChatEvent.ToolCallCompleteEvent tc = (ChatEvent.ToolCallCompleteEvent) blockStop.get(0);
         assertThat(tc.id()).isEqualTo("tu_1");
-        assertThat(tc.arguments()).containsEntry("a", 1);
+        assertThat(tc.arguments()).containsEntry("a", Integer.valueOf(1));
 
         parser.parse(frame("message_delta",
                 "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}"));
@@ -327,8 +327,8 @@ class ChatEventParserTest {
                 .addMessage(com.agent.contract.Message.system("s2"))
                 .addMessage(com.agent.contract.Message.user("hi"))
                 .addMessage(com.agent.contract.Message.assistantWithTools("", List.of(
-                        new com.agent.contract.ToolCall("c1", "t1", java.util.Map.of("a", 1)),
-                        new com.agent.contract.ToolCall("c2", "t2", java.util.Map.of("b", 2)))))
+                        new com.agent.contract.ToolCall("c1", "t1", java.util.Map.of("a", Integer.valueOf(1))),
+                        new com.agent.contract.ToolCall("c2", "t2", java.util.Map.of("b", Integer.valueOf(2))))))
                 .addMessage(com.agent.contract.Message.tool("c1", "r1"))
                 .addMessage(com.agent.contract.Message.tool("c2", "r2"))
                 .build();
@@ -367,7 +367,7 @@ class ChatEventParserTest {
                         "properties", java.util.Map.of("n", java.util.Map.of("type", "integer")),
                         "required", List.of("n")));
         // 模型输出整数型浮点 2.0 也应通过 integer 校验
-        assertThat(com.agent.tool.ToolSchemaValidator.validate(java.util.Map.of("n", 2.0), spec)).isEmpty();
-        assertThat(com.agent.tool.ToolSchemaValidator.validate(java.util.Map.of("n", 2.5), spec)).hasSize(1);
+        assertThat(com.agent.tool.ToolSchemaValidator.validate(java.util.Map.of("n", Double.valueOf(2.0)), spec)).isEmpty();
+        assertThat(com.agent.tool.ToolSchemaValidator.validate(java.util.Map.of("n", Double.valueOf(2.5)), spec)).hasSize(1);
     }
 }

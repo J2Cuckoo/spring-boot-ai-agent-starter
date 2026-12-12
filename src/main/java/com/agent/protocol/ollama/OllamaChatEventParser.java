@@ -2,6 +2,7 @@ package com.agent.protocol.ollama;
 
 import com.agent.contract.ChatEvent;
 import com.agent.contract.ErrorCodes;
+import com.agent.serialize.JacksonConfig;
 import com.agent.serialize.ZeroCopyJsonParser;
 import com.agent.transport.SseFrame;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -28,17 +29,17 @@ public final class OllamaChatEventParser {
                 return events;
             }
             JsonNode message = root.path("message");
-            String content = message.path("content").asText("");
+            String content = JacksonConfig.text(message.path("content"), "");
             if (!content.isEmpty()) {
                 events.add(ChatEvent.token(content));
-            } else if (!message.path("thinking").asText("").isEmpty()) {
+            } else if (!JacksonConfig.text(message.path("thinking"), "").isEmpty()) {
                 events.add(ChatEvent.heartbeat());
             }
             for (JsonNode tc : message.path("tool_calls")) {
                 JsonNode fn = tc.path("function");
-                String name = fn.path("name").asText("");
+                String name = JacksonConfig.text(fn.path("name"), "");
                 if (!name.isBlank()) {
-                    String id = tc.path("id").asText(name);
+                    String id = JacksonConfig.text(tc.path("id"), name);
                     events.add(new ChatEvent.ToolCallCompleteEvent(
                             toolIndex++, id.isBlank() ? name : id, name,
                             com.agent.tool.ToolCallParser.parse(fn.path("arguments"))));
@@ -48,7 +49,7 @@ public final class OllamaChatEventParser {
                 int prompt = root.path("prompt_eval_count").asInt(0);
                 int eval = root.path("eval_count").asInt(0);
                 events.add(new ChatEvent.UsageEvent(prompt, eval, prompt + eval));
-                events.add(new ChatEvent.DoneEvent(root.path("done_reason").asText("stop")));
+                events.add(new ChatEvent.DoneEvent(JacksonConfig.text(root.path("done_reason"), "stop")));
                 doneEmitted = true;
             }
             return events;

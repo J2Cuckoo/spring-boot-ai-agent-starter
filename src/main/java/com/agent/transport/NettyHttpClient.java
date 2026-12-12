@@ -368,7 +368,7 @@ public final class NettyHttpClient implements AutoCloseable {
             this.sink = sink;
             this.pool = pool;
             this.firstResponseTimeoutMs = overrideFirstResponseTimeoutMs != null
-                    ? overrideFirstResponseTimeoutMs
+                    ? overrideFirstResponseTimeoutMs.longValue()
                     : config.requestTimeoutMs();
         }
 
@@ -697,16 +697,17 @@ public final class NettyHttpClient implements AutoCloseable {
                     return;
                 }
                 if (overrideIdleTimeoutMs != null) {
-                    if (overrideIdleTimeoutMs <= 0) {
+                    long limitMs = overrideIdleTimeoutMs.longValue();
+                    if (limitMs <= 0) {
                         return;
                     }
                     long idleMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
                             System.nanoTime() - lastReadNanos);
-                    if (idleMs < overrideIdleTimeoutMs) {
+                    if (idleMs < limitMs) {
                         return;
                     }
                     fail(ctx, new AgentException(ErrorCodes.IDLE_TIMEOUT,
-                            "流式读取空闲超时（" + overrideIdleTimeoutMs + "ms）", true));
+                            "流式读取空闲超时（" + limitMs + "ms）", true));
                     return;
                 }
                 fail(ctx, new AgentException(ErrorCodes.IDLE_TIMEOUT,

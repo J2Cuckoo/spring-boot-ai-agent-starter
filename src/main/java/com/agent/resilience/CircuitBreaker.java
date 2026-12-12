@@ -52,7 +52,7 @@ public final class CircuitBreaker {
             window.clear();
             halfOpenProbes = 0;
         }
-        window.addLast(true);
+        window.addLast(Boolean.TRUE);
         trim();
     }
 
@@ -61,7 +61,7 @@ public final class CircuitBreaker {
             trip();
             return;
         }
-        window.addLast(false);
+        window.addLast(Boolean.FALSE);
         trim();
         if (window.size() >= windowSize && failureRate() >= failureRateThreshold) {
             trip();
@@ -85,7 +85,7 @@ public final class CircuitBreaker {
         if (window.isEmpty()) {
             return 0;
         }
-        long failures = window.stream().filter(ok -> !ok).count();
+        long failures = window.stream().filter(ok -> !Boolean.TRUE.equals(ok)).count();
         return failures * 100.0 / window.size();
     }
 

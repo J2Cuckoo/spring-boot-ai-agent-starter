@@ -70,7 +70,7 @@ public final class AnnotatedTool implements Tool {
                         + " 无法解析参数名（宿主未以 -parameters 编译）：请显式指定 @AgentToolParam(name=...)");
             }
             names.add(pn);
-            required.add(pa.required());
+            required.add(Boolean.valueOf(pa.required()));
             defs.add(paramDef(pa, p.getType()));
         }
         Map<String, Object> properties = new LinkedHashMap<>();
@@ -79,7 +79,7 @@ public final class AnnotatedTool implements Tool {
         }
         List<String> mandatory = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
-            if (required.get(i)) {
+            if (Boolean.TRUE.equals(required.get(i))) {
                 mandatory.add(names.get(i));
             }
         }
@@ -171,10 +171,10 @@ public final class AnnotatedTool implements Tool {
     private static Object convert(Object raw, Class<?> type) {
         if (raw == null) {
             if (type == boolean.class) {
-                return false;
+                return Boolean.FALSE;
             }
             if (type.isPrimitive()) {
-                return 0;
+                return Integer.valueOf(0);
             }
             return null;
         }

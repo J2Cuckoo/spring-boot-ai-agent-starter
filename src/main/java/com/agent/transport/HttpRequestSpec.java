@@ -112,8 +112,18 @@ public final class HttpRequestSpec {
             return this;
         }
 
+        public Builder firstResponseTimeoutMs(long ms) {
+            this.firstResponseTimeoutMs = Long.valueOf(ms);
+            return this;
+        }
+
         public Builder idleTimeoutMs(Long ms) {
             this.idleTimeoutMs = ms;
+            return this;
+        }
+
+        public Builder idleTimeoutMs(long ms) {
+            this.idleTimeoutMs = Long.valueOf(ms);
             return this;
         }
 

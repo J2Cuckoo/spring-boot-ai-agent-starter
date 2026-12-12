@@ -59,9 +59,9 @@ public class RagInterceptor implements Interceptor {
                     if (options == null) {
                         options = RagOptions.DEFAULT;
                     }
-                    int effectiveTopK = options.maxResultsOr(topK);
+                    int effectiveTopK = options.maxResultsOr(Integer.valueOf(topK)).intValue();
                     List<RagHit> hits = retrieve(query, effectiveTopK);
-                    hits = filter(hits, options.minScoreOr(0.0));
+                    hits = filter(hits, options.minScoreOr(0.0).doubleValue());
                     if (hits == null || hits.isEmpty()) {
                         return in;
                     }

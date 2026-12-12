@@ -80,8 +80,8 @@ public final class HotMemoryCache {
         if (accessCounts.size() >= MAX_TRACKED_KEYS) {
             accessCounts.clear();   // 有界：重置后重新计数，不影响已缓存条目
         }
-        int n = accessCounts.merge(key, 1, Integer::sum);
-        if (n < PROMOTE_THRESHOLD) {
+        Integer n = accessCounts.merge(key, Integer.valueOf(1), Integer::sum);
+        if (n.intValue() < PROMOTE_THRESHOLD) {
             return false;
         }
         accessCounts.remove(key);

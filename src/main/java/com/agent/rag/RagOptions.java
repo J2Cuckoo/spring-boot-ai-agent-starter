@@ -9,10 +9,10 @@ public record RagOptions(Integer maxResults, Double minScore) {
     public static RagOptions DEFAULT = new RagOptions(null, null);
 
     public Integer maxResultsOr(Integer fallback) {
-        return maxResults != null && maxResults > 0 ? maxResults : fallback;
+        return maxResults != null && maxResults.intValue() > 0 ? maxResults : fallback;
     }
 
     public Double minScoreOr(double fallback) {
-        return minScore != null ? minScore : fallback;
+        return minScore != null ? minScore : Double.valueOf(fallback);
     }
 }

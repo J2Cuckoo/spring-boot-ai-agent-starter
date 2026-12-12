@@ -91,13 +91,13 @@ class OpenAIResponsesAdapterTest {
             ChatEvent.ToolCallCompleteEvent tc = (ChatEvent.ToolCallCompleteEvent) e;
             assertThat(tc.id()).isEqualTo("call_9");
             assertThat(tc.name()).isEqualTo("calc");
-            assertThat(tc.arguments()).containsEntry("x", 1);
+            assertThat(tc.arguments()).containsEntry("x", Integer.valueOf(1));
         });
 
         ChatRequest round2 = ChatRequest.builder()
                 .addMessage(Message.user("算一下"))
                 .addMessage(Message.assistantWithTools("", List.of(
-                        new com.agent.contract.ToolCall("call_9", "calc", java.util.Map.of("x", 1)))))
+                        new com.agent.contract.ToolCall("call_9", "calc", java.util.Map.of("x", Integer.valueOf(1))))))
                 .addMessage(Message.tool("call_9", "2"))
                 .tools(List.of(new com.agent.contract.ToolSpec("calc", "计算", java.util.Map.of("type", "object"))))
                 .build();

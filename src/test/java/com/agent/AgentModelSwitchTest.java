@@ -58,7 +58,7 @@ class AgentModelSwitchTest {
     }
 
     private static String model(String requestBody) throws IOException {
-        return JacksonConfig.mapper().readTree(requestBody).path("model").asText("");
+        return JacksonConfig.text(JacksonConfig.mapper().readTree(requestBody).path("model"), "");
     }
 
     /** 平台实际收到的请求模型名，按到达顺序。 */

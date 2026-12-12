@@ -57,21 +57,21 @@ public final class AiGateIntent implements IntentSpec {
 
     /** 达标分数阈值（0-1），达到即通过；缺省以判定 pass 为准。 */
     public AiGateIntent threshold(double threshold) {
-        this.threshold = threshold;
+        this.threshold = Double.valueOf(threshold);
         return this;
     }
 
     /** 最大迭代轮数，缺省 5。 */
     public AiGateIntent maxIterations(int maxIterations) {
-        this.maxIterations = maxIterations;
+        this.maxIterations = Integer.valueOf(maxIterations);
         return this;
     }
 
     @Override
     public WorkflowStep buildStep(String resolvedKey, com.agent.Agent defaultAgent, NodeBinder binder) {
         return new AiGateStep(defaultAgent, gatekeeper, worker,
-                threshold == null ? 0.85 : threshold,
-                maxIterations == null ? 5 : maxIterations,
+                threshold == null ? 0.85 : threshold.doubleValue(),
+                maxIterations == null ? 5 : maxIterations.intValue(),
                 "output." + resolvedKey);
     }
 
