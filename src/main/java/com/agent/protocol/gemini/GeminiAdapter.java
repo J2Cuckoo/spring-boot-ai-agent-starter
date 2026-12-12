@@ -44,31 +44,46 @@ public final class GeminiAdapter implements ProtocolAdapter {
     @Override
     public HttpRequestSpec buildRequest(Provider provider, ModelConfig model, ChatRequest request, boolean stream) {
         ObjectNode body = JacksonConfig.mapper().createObjectNode();
+        StringBuilder system = new StringBuilder();
         ArrayNode contents = body.putArray("contents");
+        ArrayNode pendingToolParts = null;
         for (Message m : request.messages()) {
             if (m.role() == Message.Role.SYSTEM) {
-                body.putObject("systemInstruction").putArray("parts").addObject()
-                        .put("text", m.content() == null ? "" : m.content());
+                if (!system.isEmpty()) {
+                    system.append('\n');
+                }
+                system.append(m.content() == null ? "" : m.content());
                 continue;
             }
+            if (m.role() == Message.Role.TOOL) {
+                // 同一轮并行工具结果合并到同一个 user turn 的 parts 中
+                if (pendingToolParts == null) {
+                    ObjectNode userTurn = contents.addObject();
+                    userTurn.put("role", "user");
+                    pendingToolParts = userTurn.putArray("parts");
+                }
+                pendingToolParts.addObject().putObject("functionResponse")
+                        .put("name", m.toolCallId() == null ? "" : m.toolCallId())
+                        .putObject("response").put("result", m.content() == null ? "" : m.content());
+                continue;
+            }
+            pendingToolParts = null;
             ObjectNode c = contents.addObject();
             c.put("role", m.role() == Message.Role.ASSISTANT ? "model" : "user");
             ArrayNode parts = c.putArray("parts");
             if (!m.toolCalls().isEmpty()) {
                 for (com.agent.contract.ToolCall tc : m.toolCalls()) {
                     parts.addObject().putObject("functionCall")
-                            .put("name", tc.name())
-                            .set("args", JacksonConfig.mapper().valueToTree(tc.arguments()));
+                            .put("name", tc.name() == null ? "" : tc.name())
+                            .set("args", JacksonConfig.mapper().valueToTree(
+                                    tc.arguments() == null ? java.util.Map.of() : tc.arguments()));
                 }
                 continue;
             }
-            if (m.role() == Message.Role.TOOL) {
-                parts.addObject().putObject("functionResponse")
-                        .put("name", m.toolCallId() == null ? "" : m.toolCallId())
-                        .putObject("response").put("result", m.content() == null ? "" : m.content());
-                continue;
-            }
             parts.addObject().put("text", m.content() == null ? "" : m.content());
+        }
+        if (!system.isEmpty()) {
+            body.putObject("systemInstruction").putArray("parts").addObject().put("text", system.toString());
         }
         ObjectNode gen = body.putObject("generationConfig");
         Double temperature = request.temperature() != null ? request.temperature() : model.temperature();
@@ -92,13 +107,16 @@ public final class GeminiAdapter implements ProtocolAdapter {
             }
         }
         model.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
+        request.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
 
         String path = "/models/" + model.modelName() + (stream ? ":streamGenerateContent?alt=sse" : ":generateContent");
-        return HttpRequestSpec.builder()
+        HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(OpenAIAdapter.join(provider.baseUrl(), path))
-                .header("x-goog-api-key", provider.apiKey() == null ? "" : provider.apiKey())
-                .body(body.toString())
-                .build();
+                .body(body.toString());
+        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
+            spec.header("x-goog-api-key", provider.apiKey());
+        }
+        return spec.build();
     }
 
     @Override

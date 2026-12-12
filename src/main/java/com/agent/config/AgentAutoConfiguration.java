@@ -90,6 +90,8 @@ public class AgentAutoConfiguration {
                 .connectTimeoutMs(t.getConnectTimeoutMs())
                 .requestTimeoutMs(t.getRequestTimeoutMs())
                 .idleTimeoutSec(t.getIdleTimeoutSec())
+                .maxResponseBytes(t.getMaxResponseBytes())
+                .maxFrameBytes(t.getMaxFrameBytes())
                 .build());
     }
 
@@ -482,7 +484,8 @@ public class AgentAutoConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(Agent.class)
-    public Agent agent(AgentProperties props, ModelRegistry modelRegistry, ResilienceManager resilience,
+    public Agent agent(AgentProperties props, ModelRegistry modelRegistry,
+                       NettyHttpClient nettyHttpClient, ResilienceManager resilience,
                        SkillManager skillManager, ObjectProvider<MemoryStore> memoryStores,
                        ObjectProvider<MemoryConsolidator> consolidators, ObjectProvider<RagStore> ragStores,
                        ObjectProvider<SkillTool> skillTool,
@@ -498,6 +501,8 @@ public class AgentAutoConfiguration {
         Agent.Builder builder = Agent.builder()
                 .defaultModel(props.getDefaultModel())
                 .modelRegistry(modelRegistry)
+                .httpClient(nettyHttpClient)
+                .resilienceManager(resilience)
                 .skillManager(skillManager)
                 // 注解工具：Bean 初始化顺序不确定，注册表经 toolSource 在首次对话时解析
                 .toolSource(annotatedTools::all);

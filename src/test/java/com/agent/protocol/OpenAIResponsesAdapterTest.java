@@ -78,6 +78,38 @@ class OpenAIResponsesAdapterTest {
         assertThat(events.get(2)).isInstanceOf(ChatEvent.DoneEvent.class);
     }
 
+    @Test
+    void parseNonStreamingFunctionCallAndSerializeToolRoundTrip() throws Exception {
+        String json = "{\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_9\","
+                + "\"name\":\"calc\",\"arguments\":\"{\\\"x\\\":1}\"}]}";
+        List<ChatEvent> events = adapter.parseResponse(
+                        new com.agent.transport.HttpResponse(200, java.util.Map.of(),
+                                json.getBytes(StandardCharsets.UTF_8)))
+                .collectList().block();
+        assertThat(events).anySatisfy(e -> {
+            assertThat(e).isInstanceOf(ChatEvent.ToolCallCompleteEvent.class);
+            ChatEvent.ToolCallCompleteEvent tc = (ChatEvent.ToolCallCompleteEvent) e;
+            assertThat(tc.id()).isEqualTo("call_9");
+            assertThat(tc.name()).isEqualTo("calc");
+            assertThat(tc.arguments()).containsEntry("x", 1);
+        });
+
+        ChatRequest round2 = ChatRequest.builder()
+                .addMessage(Message.user("算一下"))
+                .addMessage(Message.assistantWithTools("", List.of(
+                        new com.agent.contract.ToolCall("call_9", "calc", java.util.Map.of("x", 1)))))
+                .addMessage(Message.tool("call_9", "2"))
+                .tools(List.of(new com.agent.contract.ToolSpec("calc", "计算", java.util.Map.of("type", "object"))))
+                .build();
+        com.fasterxml.jackson.databind.JsonNode body = com.agent.serialize.JacksonConfig.mapper()
+                .readTree(adapter.buildRequest(provider, model, round2, false).body());
+        assertThat(body.path("tools").get(0).path("name").asText()).isEqualTo("calc");
+        assertThat(body.path("input").get(1).path("type").asText()).isEqualTo("function_call");
+        assertThat(body.path("input").get(1).path("call_id").asText()).isEqualTo("call_9");
+        assertThat(body.path("input").get(2).path("type").asText()).isEqualTo("function_call_output");
+        assertThat(body.path("input").get(2).path("output").asText()).isEqualTo("2");
+    }
+
     private static SseFrame frame(String event, String data) {
         return new SseFrame(event, Unpooled.wrappedBuffer(data.getBytes(StandardCharsets.UTF_8)));
     }

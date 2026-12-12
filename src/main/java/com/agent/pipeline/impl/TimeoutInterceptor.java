@@ -5,9 +5,12 @@ import com.agent.contract.ChatRequest;
 import com.agent.pipeline.Interceptor;
 import com.agent.pipeline.InterceptorContext;
 import com.agent.resilience.ResilienceManager;
+import com.agent.resilience.TimeoutOverrides;
 import com.agent.resilience.UserTimeoutGuard;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+
+import java.time.Duration;
 
 /**
  * 超时拦截器：委托 resilience 层；内核关闭时兜底在链上应用总超时
@@ -36,6 +39,10 @@ public final class TimeoutInterceptor implements Interceptor {
         if (resilience.config().enabled()) {
             return events;   // 内核超时已生效
         }
-        return new UserTimeoutGuard(resilience.config().requestTimeout()).guard(events);
+        TimeoutOverrides overrides = ctx != null ? ctx.attr(TimeoutOverrides.CTX_KEY) : null;
+        Duration effective = overrides != null && overrides.requestTimeout() != null
+                ? overrides.requestTimeout()
+                : resilience.config().requestTimeout();
+        return new UserTimeoutGuard(effective).guard(events);
     }
 }

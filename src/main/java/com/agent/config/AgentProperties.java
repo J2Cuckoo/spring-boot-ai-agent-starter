@@ -419,14 +419,19 @@ public class AgentProperties {
 
     public static class Transport {
         private int workerThreads = Math.max(2, Runtime.getRuntime().availableProcessors() * 2);
-        private int maxConnectionsPerEndpoint = Math.max(32, Runtime.getRuntime().availableProcessors() * 8);
-        private int maxPendingAcquires = 65536;
+        private int maxConnectionsPerEndpoint = Math.max(128, Runtime.getRuntime().availableProcessors() * 32);
+        /** 连接池等待队列上限（有界防 OOM）：超限快速失败，避免海量请求体在堆中无限堆积。 */
+        private int maxPendingAcquires = 1024;
         private int acquireTimeoutMs = 30_000;
         private int connectTimeoutMs = 10_000;
-        /** 非流式首响应超时（发出请求到收到响应头的上限），0 = 关闭。 */
-        private int requestTimeoutMs = 600_000;
-        /** 连接读空闲检测：流式响应在收到首字节后，相邻数据间隔超过该值判空闲断流。 */
-        private int idleTimeoutSec = 120;
+        /** 非流式首响应超时（发出请求到收到响应头的上限），0 = 关闭（默认关闭，支持长耗时模型响应）。 */
+        private int requestTimeoutMs = 0;
+        /** 连接读空闲检测：流式响应在收到首字节后相邻数据间隔上限，0 = 关闭（默认关闭，改由 TCP KeepAlive 检活）。 */
+        private int idleTimeoutSec = 0;
+        /** 非流式单响应最大字节数（默认 64MB，0 = 不限），防止异常大响应 OOM。 */
+        private int maxResponseBytes = 64 * 1024 * 1024;
+        /** 流式单帧最大累积字节数（默认 16MB，0 = 不限），防止无边界畸形流 OOM。 */
+        private int maxFrameBytes = 16 * 1024 * 1024;
 
         public int getWorkerThreads() {
             return workerThreads;
@@ -483,6 +488,22 @@ public class AgentProperties {
         public void setIdleTimeoutSec(int v) {
             this.idleTimeoutSec = v;
         }
+
+        public int getMaxResponseBytes() {
+            return maxResponseBytes;
+        }
+
+        public void setMaxResponseBytes(int v) {
+            this.maxResponseBytes = v;
+        }
+
+        public int getMaxFrameBytes() {
+            return maxFrameBytes;
+        }
+
+        public void setMaxFrameBytes(int v) {
+            this.maxFrameBytes = v;
+        }
     }
 
     // ---------------------------------------------------------------- resilience
@@ -491,12 +512,12 @@ public class AgentProperties {
         private boolean enabled = true;
         private int retryMaxAttempts = 3;
         private Duration retryBackoff = Duration.ofMillis(100);
-        /** 总超时（订阅起算的墙钟时长），0 = 关闭。 */
+        /** 总超时（含重试的墙钟时长），0 = 关闭（默认关闭）。 */
         private Duration requestTimeout = Duration.ZERO;
-        /** 首字节超时：首个事件到来前的等待上限，覆盖大上下文 prefill 静默期，0 = 关闭。 */
-        private Duration firstTokenTimeout = Duration.ofMinutes(10);
-        /** 事件间空闲超时：首个事件之后相邻事件的间隔上限，0 = 关闭。 */
-        private Duration interEventIdle = Duration.ofMinutes(2);
+        /** 首字节超时：首个事件到来前的等待上限，0 = 关闭（默认关闭，不主动中断长耗时推理/生成）。 */
+        private Duration firstTokenTimeout = Duration.ZERO;
+        /** 事件间空闲超时：首个事件之后相邻事件的间隔上限，0 = 关闭（默认关闭）。 */
+        private Duration interEventIdle = Duration.ZERO;
         private boolean breakerEnabled = true;
         private int breakerWindowSize = 20;
         private double breakerFailureRateThreshold = 50;

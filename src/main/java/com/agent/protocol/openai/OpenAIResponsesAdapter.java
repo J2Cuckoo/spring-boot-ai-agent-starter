@@ -58,9 +58,29 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
                 instructions.append(m.content() == null ? "" : m.content());
                 continue;
             }
+            if (m.role() == Message.Role.ASSISTANT && !m.toolCalls().isEmpty()) {
+                if (m.content() != null && !m.content().isEmpty()) {
+                    input.addObject().put("role", "assistant").put("content", m.content());
+                }
+                for (com.agent.contract.ToolCall tc : m.toolCalls()) {
+                    ObjectNode fc = input.addObject();
+                    fc.put("type", "function_call");
+                    fc.put("call_id", tc.id() == null ? "" : tc.id());
+                    fc.put("name", tc.name() == null ? "" : tc.name());
+                    fc.put("arguments", JacksonConfig.mapper().valueToTree(
+                            tc.arguments() == null ? java.util.Map.of() : tc.arguments()).toString());
+                }
+                continue;
+            }
+            if (m.role() == Message.Role.TOOL) {
+                ObjectNode out = input.addObject();
+                out.put("type", "function_call_output");
+                out.put("call_id", m.toolCallId() == null ? "" : m.toolCallId());
+                out.put("output", m.content() == null ? "" : m.content());
+                continue;
+            }
             ObjectNode item = input.addObject();
-            item.put("role", m.role() == Message.Role.ASSISTANT ? "assistant"
-                    : m.role() == Message.Role.TOOL ? "user" : "user");
+            item.put("role", m.role() == Message.Role.ASSISTANT ? "assistant" : "user");
             item.put("content", m.content() == null ? "" : m.content());
         }
         if (!instructions.isEmpty()) {
@@ -83,10 +103,9 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
             for (ToolSpec spec : request.tools()) {
                 ObjectNode t = tools.addObject();
                 t.put("type", "function");
-                ObjectNode fn = t.putObject("function");
-                fn.put("name", spec.name());
-                fn.put("description", spec.description());
-                fn.set("parameters", JacksonConfig.mapper().valueToTree(spec.parameters()));
+                t.put("name", spec.name());
+                t.put("description", spec.description());
+                t.set("parameters", JacksonConfig.mapper().valueToTree(spec.parameters()));
             }
         }
         if ("json".equals(request.responseFormat())) {
@@ -95,11 +114,13 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
         model.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
         request.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
 
-        return HttpRequestSpec.builder()
+        HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(OpenAIAdapter.join(provider.baseUrl(), "/responses"))
-                .header("Authorization", "Bearer " + provider.apiKey())
-                .body(body.toString())
-                .build();
+                .body(body.toString());
+        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
+            spec.header("Authorization", "Bearer " + provider.apiKey());
+        }
+        return spec.build();
     }
 
     @Override
@@ -122,7 +143,19 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
             JsonNode root = JacksonConfig.mapper().readTree(response.body());
             List<ChatEvent> events = new ArrayList<>(3);
             StringBuilder text = new StringBuilder();
+            List<ChatEvent.ToolCallCompleteEvent> toolEvents = new ArrayList<>();
+            int toolIndex = 0;
             for (JsonNode item : root.path("output")) {
+                if ("function_call".equals(item.path("type").asText())) {
+                    String name = item.path("name").asText("");
+                    if (!name.isBlank()) {
+                        String callId = item.path("call_id").asText(item.path("id").asText(""));
+                        toolEvents.add(new ChatEvent.ToolCallCompleteEvent(
+                                toolIndex++, callId, name,
+                                com.agent.tool.ToolCallParser.parse(item.path("arguments"))));
+                    }
+                    continue;
+                }
                 for (JsonNode part : item.path("content")) {
                     if ("output_text".equals(part.path("type").asText())) {
                         text.append(part.path("text").asText());
@@ -132,6 +165,7 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
             if (!text.isEmpty()) {
                 events.add(ChatEvent.token(text.toString()));
             }
+            events.addAll(toolEvents);
             JsonNode usage = root.path("usage");
             if (usage.has("total_tokens")) {
                 events.add(new ChatEvent.UsageEvent(

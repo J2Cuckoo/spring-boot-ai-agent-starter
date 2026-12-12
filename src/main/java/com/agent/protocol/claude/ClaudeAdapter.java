@@ -54,9 +54,10 @@ public final class ClaudeAdapter implements ProtocolAdapter {
         if (temperature != null) {
             body.put("temperature", temperature);
         }
-        // system 消息合并到顶层 system 字段
+        // system 消息合并到顶层 system 字段；连续多条 TOOL 结果合并到同一条 user 消息的 content 数组，满足 Claude 交替角色约束
         StringBuilder system = new StringBuilder();
         ArrayNode messages = body.putArray("messages");
+        ArrayNode pendingToolResults = null;
         for (Message m : request.messages()) {
             if (m.role() == Message.Role.SYSTEM) {
                 if (!system.isEmpty()) {
@@ -65,6 +66,19 @@ public final class ClaudeAdapter implements ProtocolAdapter {
                 system.append(m.content() == null ? "" : m.content());
                 continue;
             }
+            if (m.role() == Message.Role.TOOL) {
+                if (pendingToolResults == null) {
+                    ObjectNode userNode = messages.addObject();
+                    userNode.put("role", "user");
+                    pendingToolResults = userNode.putArray("content");
+                }
+                ObjectNode tu = pendingToolResults.addObject();
+                tu.put("type", "tool_result");
+                tu.put("tool_use_id", m.toolCallId() == null ? "" : m.toolCallId());
+                tu.put("content", m.content() == null ? "" : m.content());
+                continue;
+            }
+            pendingToolResults = null;
             ObjectNode node = messages.addObject();
             node.put("role", m.role() == Message.Role.ASSISTANT ? "assistant" : "user");
             if (!m.toolCalls().isEmpty()) {
@@ -75,15 +89,11 @@ public final class ClaudeAdapter implements ProtocolAdapter {
                 for (com.agent.contract.ToolCall tc : m.toolCalls()) {
                     ObjectNode t = content.addObject();
                     t.put("type", "tool_use");
-                    t.put("id", tc.id());
-                    t.put("name", tc.name());
-                    t.set("input", JacksonConfig.mapper().valueToTree(tc.arguments()));
+                    t.put("id", tc.id() == null ? "" : tc.id());
+                    t.put("name", tc.name() == null ? "" : tc.name());
+                    t.set("input", JacksonConfig.mapper().valueToTree(
+                            tc.arguments() == null ? java.util.Map.of() : tc.arguments()));
                 }
-            } else if (m.role() == Message.Role.TOOL) {
-                ObjectNode tu = node.putArray("content").addObject();
-                tu.put("type", "tool_result");
-                tu.put("tool_use_id", m.toolCallId() == null ? "" : m.toolCallId());
-                tu.put("content", m.content() == null ? "" : m.content());
             } else {
                 node.put("content", m.content() == null ? "" : m.content());
             }
@@ -106,12 +116,14 @@ public final class ClaudeAdapter implements ProtocolAdapter {
         model.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
         request.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
 
-        return HttpRequestSpec.builder()
+        HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(OpenAIAdapter.join(provider.baseUrl(), "/messages"))
-                .header("x-api-key", provider.apiKey() == null ? "" : provider.apiKey())
                 .header("anthropic-version", VERSION)
-                .body(body.toString())
-                .build();
+                .body(body.toString());
+        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
+            spec.header("x-api-key", provider.apiKey());
+        }
+        return spec.build();
     }
 
     @Override
@@ -141,9 +153,12 @@ public final class ClaudeAdapter implements ProtocolAdapter {
                 if ("text".equals(type)) {
                     text.append(block.path("text").asText());
                 } else if ("tool_use".equals(type)) {
-                    toolEvents.add(new ChatEvent.ToolCallCompleteEvent(index++,
-                            block.path("id").asText(""), block.path("name").asText(""),
-                            com.agent.tool.ToolCallParser.parse(block.path("input").toString())));
+                    String name = block.path("name").asText("");
+                    if (!name.isBlank()) {
+                        toolEvents.add(new ChatEvent.ToolCallCompleteEvent(index++,
+                                block.path("id").asText(""), name,
+                                com.agent.tool.ToolCallParser.parse(block.path("input"))));
+                    }
                 }
             }
             if (!text.isEmpty()) {

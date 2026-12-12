@@ -54,14 +54,22 @@ public final class OllamaAdapter implements ProtocolAdapter {
                 default -> "user";
             });
             node.put("content", m.content() == null ? "" : m.content());
+            if (m.role() == Message.Role.TOOL && m.toolCallId() != null && !m.toolCallId().isBlank()) {
+                node.put("tool_name", m.toolCallId());
+            }
             if (!m.toolCalls().isEmpty()) {
-                node.put("tool_calls", JacksonConfig.mapper().valueToTree(m.toolCalls()).toString());
+                ArrayNode tcs = node.putArray("tool_calls");
+                for (com.agent.contract.ToolCall tc : m.toolCalls()) {
+                    ObjectNode fn = tcs.addObject().putObject("function");
+                    fn.put("name", tc.name() == null ? "" : tc.name());
+                    fn.set("arguments", JacksonConfig.mapper().valueToTree(
+                            tc.arguments() == null ? java.util.Map.of() : tc.arguments()));
+                }
             }
         }
-        if (stream) {
-            body.put("stream", true);
-        } else {
-            body.put("stream", false);
+        body.put("stream", stream);
+        if ("json".equals(request.responseFormat())) {
+            body.put("format", "json");
         }
         if (!request.tools().isEmpty()) {
             ArrayNode tools = body.putArray("tools");
@@ -111,9 +119,21 @@ public final class OllamaAdapter implements ProtocolAdapter {
         try {
             JsonNode root = JacksonConfig.mapper().readTree(response.body());
             List<ChatEvent> events = new ArrayList<>(3);
-            String content = root.path("message").path("content").asText("");
+            JsonNode message = root.path("message");
+            String content = message.path("content").asText("");
             if (!content.isEmpty()) {
                 events.add(ChatEvent.token(content));
+            }
+            int toolIndex = 0;
+            for (JsonNode tc : message.path("tool_calls")) {
+                JsonNode fn = tc.path("function");
+                String name = fn.path("name").asText("");
+                if (!name.isBlank()) {
+                    String id = tc.path("id").asText(name);
+                    events.add(new ChatEvent.ToolCallCompleteEvent(
+                            toolIndex++, id.isBlank() ? name : id, name,
+                            com.agent.tool.ToolCallParser.parse(fn.path("arguments"))));
+                }
             }
             int prompt = root.path("prompt_eval_count").asInt(0);
             int eval = root.path("eval_count").asInt(0);

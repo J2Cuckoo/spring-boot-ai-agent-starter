@@ -57,6 +57,30 @@ public final class NettyHttpClient implements AutoCloseable {
     /** 单条流错误体累积上限（字符），防止异常服务端拖垮内存。 */
     private static final int MAX_ERR_BODY_CHARS = 4096;
 
+    /** OS 级 TCP KeepAlive 精细探活参数（内核支持时自动启用）：60s 空闲探活、15s 间隔、4 次无响应确认死链。 */
+    private static final int TCP_KEEP_IDLE_SEC = 60;
+    private static final int TCP_KEEP_INTERVAL_SEC = 15;
+    private static final int TCP_KEEP_COUNT = 4;
+    private static final ChannelOption<Integer> OPT_TCP_KEEPIDLE = probeSocketOption("TCP_KEEPIDLE");
+    private static final ChannelOption<Integer> OPT_TCP_KEEPINTERVAL = probeSocketOption("TCP_KEEPINTERVAL");
+    private static final ChannelOption<Integer> OPT_TCP_KEEPCOUNT = probeSocketOption("TCP_KEEPCOUNT");
+
+    @SuppressWarnings("unchecked")
+    private static ChannelOption<Integer> probeSocketOption(String name) {
+        try {
+            java.net.SocketOption<Integer> opt = (java.net.SocketOption<Integer>)
+                    Class.forName("jdk.net.ExtendedSocketOptions").getField(name).get(null);
+            try (java.nio.channels.SocketChannel probe = java.nio.channels.SocketChannel.open()) {
+                if (probe.supportedOptions().contains(opt)) {
+                    return io.netty.channel.socket.nio.NioChannelOption.of(opt);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 不支持扩展 TCP KeepAlive 选项的平台自动降级为标准 SO_KEEPALIVE
+        }
+        return null;
+    }
+
     private final NettyHttpConfig config;
     private final EventLoopGroup group;
     private final ConcurrentMap<String, FixedChannelPool> pools = new ConcurrentHashMap<>();
@@ -102,7 +126,11 @@ public final class NettyHttpClient implements AutoCloseable {
                     bridge.abort();
                 }
             });
-            group.next().execute(() -> acquireBlocking(spec, uri, sink, bridgeRef, cancelled));
+            group.next().execute(() -> {
+                if (!cancelled.get()) {
+                    acquireBlocking(spec, uri, sink, bridgeRef, cancelled);
+                }
+            });
         });
     }
 
@@ -110,7 +138,23 @@ public final class NettyHttpClient implements AutoCloseable {
     public Flux<SseFrame> executeStreaming(HttpRequestSpec spec, FrameMode mode) {
         return Flux.<SseFrame>create(sink -> {
             URI uri = URI.create(spec.uri());
-            group.next().execute(() -> acquireStreaming(spec, uri, mode, sink));
+            java.util.concurrent.atomic.AtomicReference<StreamBridge> bridgeRef =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicBoolean cancelled =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            // 在 acquire 完成前即注册取消钩子：排队中取消不发请求、立即释放连接，防高并发取消泄漏
+            sink.onCancel(() -> {
+                cancelled.set(true);
+                StreamBridge bridge = bridgeRef.get();
+                if (bridge != null) {
+                    bridge.abort();
+                }
+            });
+            group.next().execute(() -> {
+                if (!cancelled.get()) {
+                    acquireStreaming(spec, uri, mode, sink, bridgeRef, cancelled);
+                }
+            });
         }, FluxSink.OverflowStrategy.BUFFER)
                 // 下游取消时，FluxCreate 缓冲与晚到的帧由 discard 钩子释放，防止帧泄漏
                 .doOnDiscard(SseFrame.class, SseFrame::release);
@@ -130,18 +174,23 @@ public final class NettyHttpClient implements AutoCloseable {
         }
         pool.acquire().addListener((io.netty.util.concurrent.Future<Channel> f) -> {
             if (!f.isSuccess()) {
-                sink.error(new AgentException(ErrorCodes.TRANSPORT_ERROR,
-                        "获取连接失败: " + ExceptionUtils.describe(f.cause()), true, f.cause()));
+                if (!cancelled.get()) {
+                    sink.error(new AgentException(ErrorCodes.TRANSPORT_ERROR,
+                            "获取连接失败: " + ExceptionUtils.describe(f.cause()), true, f.cause()));
+                }
                 return;
             }
             Channel ch = f.getNow();
-            BlockingBridge bridge = new BlockingBridge(sink, pool);
+            if (cancelled.get()) {   // 排队期间已被取消：连接尚未写数据，干净归还
+                releaseClean(pool, ch);
+                return;
+            }
+            BlockingBridge bridge = new BlockingBridge(sink, pool, spec.firstResponseTimeoutMs());
             try {
                 ch.pipeline().addLast(bridge);
                 bridgeRef.set(bridge);
-                if (cancelled.get()) {   // 取消发生在桥创建前：直接中止，不发请求
-                    bridge.abandon();
-                    closeAndRelease(pool, ch);
+                if (cancelled.get()) {   // 双重检查：覆盖 onCancel 与 bridgeRef.set 间窗口
+                    bridge.abort();
                     return;
                 }
                 ch.writeAndFlush(buildRequest(spec, uri, false)).addListener(wf -> {
@@ -158,7 +207,9 @@ public final class NettyHttpClient implements AutoCloseable {
         });
     }
 
-    private void acquireStreaming(HttpRequestSpec spec, URI uri, FrameMode mode, FluxSink<SseFrame> sink) {
+    private void acquireStreaming(HttpRequestSpec spec, URI uri, FrameMode mode, FluxSink<SseFrame> sink,
+                                  java.util.concurrent.atomic.AtomicReference<StreamBridge> bridgeRef,
+                                  java.util.concurrent.atomic.AtomicBoolean cancelled) {
         FixedChannelPool pool;
         try {
             pool = poolFor(uri);
@@ -168,19 +219,29 @@ public final class NettyHttpClient implements AutoCloseable {
         }
         pool.acquire().addListener((io.netty.util.concurrent.Future<Channel> f) -> {
             if (!f.isSuccess()) {
-                sink.error(new AgentException(ErrorCodes.TRANSPORT_ERROR,
-                        "获取连接失败: " + ExceptionUtils.describe(f.cause()), true, f.cause()));
+                if (!cancelled.get() && !sink.isCancelled()) {
+                    sink.error(new AgentException(ErrorCodes.TRANSPORT_ERROR,
+                            "获取连接失败: " + ExceptionUtils.describe(f.cause()), true, f.cause()));
+                }
                 return;
             }
             Channel ch = f.getNow();
-            SseFrameDecoder decoder = new SseFrameDecoder(mode);
-            StreamBridge bridge = new StreamBridge(sink, pool, decoder, mode);
+            if (cancelled.get() || sink.isCancelled()) {   // 排队期间已被取消：连接干净直接归还
+                releaseClean(pool, ch);
+                return;
+            }
+            SseFrameDecoder decoder = new SseFrameDecoder(mode, config.maxFrameBytes());
+            StreamBridge bridge = new StreamBridge(sink, pool, decoder, mode, spec.idleTimeoutMs());
             try {
                 ch.pipeline().addLast(decoder);
                 ch.pipeline().addLast(bridge);
                 ch.config().setAutoRead(false);
+                bridgeRef.set(bridge);
+                if (cancelled.get() || sink.isCancelled()) {
+                    bridge.abort();
+                    return;
+                }
                 sink.onRequest(bridge::onRequest);
-                sink.onCancel(bridge::abort);
                 ch.writeAndFlush(buildRequest(spec, uri, true)).addListener(wf -> {
                     if (!wf.isSuccess()) {
                         bridge.fail(wf.cause());
@@ -210,6 +271,15 @@ public final class NettyHttpClient implements AutoCloseable {
                     .option(ChannelOption.SO_KEEPALIVE, true)
                     .option(ChannelOption.TCP_NODELAY, true)
                     .remoteAddress(uri.getHost(), port);
+            if (OPT_TCP_KEEPIDLE != null) {
+                bootstrap.option(OPT_TCP_KEEPIDLE, TCP_KEEP_IDLE_SEC);
+            }
+            if (OPT_TCP_KEEPINTERVAL != null) {
+                bootstrap.option(OPT_TCP_KEEPINTERVAL, TCP_KEEP_INTERVAL_SEC);
+            }
+            if (OPT_TCP_KEEPCOUNT != null) {
+                bootstrap.option(OPT_TCP_KEEPCOUNT, TCP_KEEP_COUNT);
+            }
             NettyChannelPoolHandler handler =
                     new NettyChannelPoolHandler(tls, uri.getHost(), port, config, sslContext);
             return new FixedChannelPool(bootstrap, handler, ChannelHealthChecker.ACTIVE,
@@ -247,6 +317,15 @@ public final class NettyHttpClient implements AutoCloseable {
         ch.close().addListener(f -> pool.release(ch));
     }
 
+    /** 尚未写入任何字节的干净连接：仍活跃则直接回池，否则关闭并归还。 */
+    private void releaseClean(ChannelPool pool, Channel ch) {
+        if (ch.isActive()) {
+            ch.eventLoop().execute(() -> pool.release(ch));
+        } else {
+            closeAndRelease(pool, ch);
+        }
+    }
+
     /** 网络异常归一化为 AgentException（可重试）。 */
     public static AgentException mapTransport(Throwable t) {
         if (t instanceof AgentException ae) {
@@ -274,23 +353,29 @@ public final class NettyHttpClient implements AutoCloseable {
 
         private final MonoSink<HttpResponse> sink;
         private final ChannelPool pool;
+        /** 本次生效的非流式首响应超时（毫秒）：优先单次覆盖，否则回落全局 requestTimeoutMs；<= 0 关闭。 */
+        private final long firstResponseTimeoutMs;
         private io.netty.handler.codec.http.HttpResponse headers;
         private CompositeByteBuf body;
+        private long bodyBytes;
         /** 取消（abort）来自 Reactor 线程、读写在 EventLoop，须保证可见性。 */
         private volatile boolean done;
-        private ChannelHandlerContext ctx;
-        /** 首响应超时定时器：发出请求后 requestTimeoutMs 内未收到响应头即报 FIRST_TOKEN_TIMEOUT。 */
-        private io.netty.util.concurrent.ScheduledFuture<?> firstResponseTimer;
+        private volatile ChannelHandlerContext ctx;
+        /** 首响应超时定时器：发出请求后首响应超时上限内未收到响应头即报 FIRST_TOKEN_TIMEOUT。 */
+        private volatile io.netty.util.concurrent.ScheduledFuture<?> firstResponseTimer;
 
-        BlockingBridge(MonoSink<HttpResponse> sink, ChannelPool pool) {
+        BlockingBridge(MonoSink<HttpResponse> sink, ChannelPool pool, Long overrideFirstResponseTimeoutMs) {
             this.sink = sink;
             this.pool = pool;
+            this.firstResponseTimeoutMs = overrideFirstResponseTimeoutMs != null
+                    ? overrideFirstResponseTimeoutMs
+                    : config.requestTimeoutMs();
         }
 
         @Override
         public void handlerAdded(ChannelHandlerContext ctx) {
             this.ctx = ctx;
-            long ms = config.requestTimeoutMs();
+            long ms = firstResponseTimeoutMs;
             if (ms > 0) {
                 firstResponseTimer = ctx.channel().eventLoop().schedule(
                         () -> fail(ctx, new AgentException(ErrorCodes.FIRST_TOKEN_TIMEOUT,
@@ -300,21 +385,37 @@ public final class NettyHttpClient implements AutoCloseable {
         }
 
         private void cancelFirstResponseTimer() {
-            if (firstResponseTimer != null) {
-                firstResponseTimer.cancel(false);
-                firstResponseTimer = null;
+            io.netty.util.concurrent.ScheduledFuture<?> timer = this.firstResponseTimer;
+            if (timer != null) {
+                timer.cancel(false);
+                this.firstResponseTimer = null;
             }
         }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
             try {
+                if (done) {
+                    return;
+                }
                 if (msg instanceof io.netty.handler.codec.http.HttpResponse r) {
                     cancelFirstResponseTimer();
                     headers = r;
                     body = ctx.alloc().compositeBuffer();
+                    bodyBytes = 0;
                 } else if (msg instanceof HttpContent c) {
-                    if (c.content().isReadable()) {
+                    if (body == null) {
+                        body = ctx.alloc().compositeBuffer();
+                    }
+                    int readable = c.content().readableBytes();
+                    if (readable > 0) {
+                        bodyBytes += readable;
+                        int limit = config.maxResponseBytes();
+                        if (limit > 0 && bodyBytes > limit) {
+                            fail(ctx, new AgentException(ErrorCodes.MODEL_ERROR,
+                                    "非流式响应体超过最大允许长度（" + bodyBytes + " > " + limit + " bytes）", false));
+                            return;
+                        }
                         body.addComponent(true, c.content().retain());
                     }
                     if (c instanceof LastHttpContent) {
@@ -339,6 +440,7 @@ public final class NettyHttpClient implements AutoCloseable {
             byte[] bytes = new byte[body.readableBytes()];
             body.readBytes(bytes);
             body.release();
+            body = null;
             boolean keepAlive = headers != null && HttpUtil.isKeepAlive(headers);
             cleanup(ctx, keepAlive);
             sink.success(new HttpResponse(headers.status().code(), toMap(headers.headers()), bytes));
@@ -346,10 +448,11 @@ public final class NettyHttpClient implements AutoCloseable {
 
         private void cleanup(ChannelHandlerContext ctx, boolean keepAlive) {
             Channel ch = ctx.channel();
-            ctx.pipeline().remove(this);
             if (keepAlive && ch.isActive()) {
+                ctx.pipeline().remove(this);
                 ch.eventLoop().execute(() -> pool.release(ch));
             } else {
+                // 关闭路径保留自身在 pipeline 尾部，静默吸收 HttpClientCodec 触发的 PrematureChannelClosureException
                 closeAndRelease(pool, ch);
             }
         }
@@ -362,6 +465,7 @@ public final class NettyHttpClient implements AutoCloseable {
             cancelFirstResponseTimer();
             if (body != null && body.refCnt() > 0) {
                 body.release();
+                body = null;
             }
             cleanup(ctx, false);
             sink.error(mapTransport(cause));
@@ -373,8 +477,9 @@ public final class NettyHttpClient implements AutoCloseable {
                 return;
             }
             cancelFirstResponseTimer();
-            if (ctx != null) {
-                fail(ctx, cause);
+            ChannelHandlerContext c = this.ctx;
+            if (c != null) {
+                fail(c, cause);
             } else {
                 done = true;
                 sink.error(mapTransport(cause));
@@ -387,21 +492,33 @@ public final class NettyHttpClient implements AutoCloseable {
             cancelFirstResponseTimer();
         }
 
-        /** 订阅取消：关连接归还池并停掉首响应定时器（Reactor 线程调用）。 */
+        /** 订阅取消：切到 EventLoop 串行释放缓冲并关连接，避免与 channelRead 并发释放及 PrematureChannelClosureException 告警。 */
         void abort() {
-            if (done || ctx == null) {
+            ChannelHandlerContext c = this.ctx;
+            if (c == null) {
                 done = true;
                 cancelFirstResponseTimer();
+                return;
+            }
+            Channel ch = c.channel();
+            if (ch.eventLoop().inEventLoop()) {
+                abortOnEventLoop(c);
+            } else {
+                ch.eventLoop().execute(() -> abortOnEventLoop(c));
+            }
+        }
+
+        private void abortOnEventLoop(ChannelHandlerContext c) {
+            if (done) {
                 return;
             }
             done = true;
             cancelFirstResponseTimer();
             if (body != null && body.refCnt() > 0) {
                 body.release();
+                body = null;
             }
-            Channel ch = ctx.channel();
-            ctx.pipeline().remove(this);
-            closeAndRelease(pool, ch);
+            closeAndRelease(pool, c.channel());
         }
 
         @Override
@@ -425,6 +542,8 @@ public final class NettyHttpClient implements AutoCloseable {
         private final ChannelPool pool;
         private final SseFrameDecoder decoder;
         private final FrameMode mode;
+        /** 单次调用覆盖的流式读空闲超时（毫秒）：null 沿用全局 idleTimeoutSec，<= 0 关闭。 */
+        private final Long overrideIdleTimeoutMs;
         private final DemandCounter demand = new DemandCounter();
 
         private io.netty.handler.codec.http.HttpResponse headers;
@@ -434,13 +553,17 @@ public final class NettyHttpClient implements AutoCloseable {
         private volatile boolean written;
         /** 是否已收到响应头：首字节前的 prefill 静默期不判空闲断流（交给 resilience 层首字节超时）。 */
         private boolean responseStarted;
+        /** 最近一次收到响应头或数据帧的时间戳，供单次拉长 idleTimeoutMs 时校核。 */
+        private long lastReadNanos;
         private final StringBuilder errBody = new StringBuilder();
 
-        StreamBridge(FluxSink<SseFrame> sink, ChannelPool pool, SseFrameDecoder decoder, FrameMode mode) {
+        StreamBridge(FluxSink<SseFrame> sink, ChannelPool pool, SseFrameDecoder decoder,
+                     FrameMode mode, Long overrideIdleTimeoutMs) {
             this.sink = sink;
             this.pool = pool;
             this.decoder = decoder;
             this.mode = mode;
+            this.overrideIdleTimeoutMs = overrideIdleTimeoutMs;
         }
 
         void onRequest(long n) {
@@ -461,33 +584,51 @@ public final class NettyHttpClient implements AutoCloseable {
         }
 
         private Channel currentChannel() {
-            return ctx != null ? ctx.channel() : null;
+            ChannelHandlerContext c = this.ctx;
+            return c != null ? c.channel() : null;
         }
 
-        private ChannelHandlerContext ctx;
+        private volatile ChannelHandlerContext ctx;
 
         @Override
         public void handlerAdded(ChannelHandlerContext ctx) {
             this.ctx = ctx;
         }
 
+        /** 订阅取消：切到 EventLoop 串行释放解码器并关连接，保留自身在 pipeline 吸收关闭期 PrematureChannelClosureException。 */
         void abort() {
-            if (finished || ctx == null) {
+            ChannelHandlerContext c = this.ctx;
+            if (c == null) {
+                finished = true;
+                return;
+            }
+            Channel ch = c.channel();
+            if (ch.eventLoop().inEventLoop()) {
+                abortOnEventLoop(c);
+            } else {
+                ch.eventLoop().execute(() -> abortOnEventLoop(c));
+            }
+        }
+
+        private void abortOnEventLoop(ChannelHandlerContext c) {
+            if (finished) {
                 return;
             }
             finished = true;
-            // 不在此直接 decoder.release()：本方法跑在 Reactor 线程，与 EventLoop 上的
-            // channelRead 对 cumulation 有竞争；close 会触发 channelInactive/handlerRemoved 清理
-            Channel ch = ctx.channel();
-            ctx.pipeline().remove(this);
-            closeAndRelease(pool, ch);
+            decoder.release();
+            closeAndRelease(pool, c.channel());
         }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            if (finished) {
+                ReferenceCountUtil.release(msg);
+                return;
+            }
             if (msg instanceof io.netty.handler.codec.http.HttpResponse r) {
                 headers = r;
                 responseStarted = true;
+                lastReadNanos = System.nanoTime();
                 if (r.status().code() >= 400) {
                     errorMode = true;
                 }
@@ -495,6 +636,7 @@ public final class NettyHttpClient implements AutoCloseable {
                 return;
             }
             if (msg instanceof ByteBuf raw) {
+                lastReadNanos = System.nanoTime();
                 if (errorMode) {
                     // 错误响应体可能是任意格式，不做 SSE 字段解析；累积上限 4KB 防御超大错误体
                     if (errBody.length() < MAX_ERR_BODY_CHARS) {
@@ -514,6 +656,10 @@ public final class NettyHttpClient implements AutoCloseable {
                     return;
                 }
                 if (frame == null) {
+                    if (mode == FrameMode.SSE && !finished) {
+                        // SSE 注释保活帧（如 : keep-alive）：以零分配心跳帧刷新活跃状态，不扣减数据 demand
+                        sink.next(SseFrame.heartbeat());
+                    }
                     return;
                 }
                 if (finished) {
@@ -522,10 +668,16 @@ public final class NettyHttpClient implements AutoCloseable {
                 }
                 demand.consume();
                 sink.next(frame);
-                maybeRead();
                 return;
             }
             ctx.fireChannelRead(msg);
+        }
+
+        @Override
+        public void channelReadComplete(ChannelHandlerContext ctx) {
+            // autoRead=false 时在每轮读取末尾统一按需续读：覆盖响应头与首帧分包、半帧累积、注释帧与错误体续读
+            maybeRead();
+            ctx.fireChannelReadComplete();
         }
 
         @Override
@@ -540,8 +692,21 @@ public final class NettyHttpClient implements AutoCloseable {
             }
             if (evt instanceof IdleStateEvent) {
                 // 首字节前的静默是 prefill 的正常形态（超大上下文可达数分钟），
-                // 不判空闲断流；收到响应后读空闲超过 idleTimeoutSec 才判断流
+                // 不判空闲断流；收到响应后读空闲超过阈值才判断流
                 if (!responseStarted) {
+                    return;
+                }
+                if (overrideIdleTimeoutMs != null) {
+                    if (overrideIdleTimeoutMs <= 0) {
+                        return;
+                    }
+                    long idleMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - lastReadNanos);
+                    if (idleMs < overrideIdleTimeoutMs) {
+                        return;
+                    }
+                    fail(ctx, new AgentException(ErrorCodes.IDLE_TIMEOUT,
+                            "流式读取空闲超时（" + overrideIdleTimeoutMs + "ms）", true));
                     return;
                 }
                 fail(ctx, new AgentException(ErrorCodes.IDLE_TIMEOUT,
@@ -562,9 +727,9 @@ public final class NettyHttpClient implements AutoCloseable {
             finished = true;
             boolean keepAlive = headers == null || HttpUtil.isKeepAlive(headers);
             Channel ch = ctx.channel();
-            ctx.pipeline().remove(this);
             ch.config().setAutoRead(true);
             if (keepAlive && ch.isActive()) {
+                ctx.pipeline().remove(this);
                 ch.eventLoop().execute(() -> pool.release(ch));
             } else {
                 closeAndRelease(pool, ch);
@@ -578,9 +743,8 @@ public final class NettyHttpClient implements AutoCloseable {
             }
             finished = true;
             decoder.release();
-            Channel ch = ctx.channel();
-            ctx.pipeline().remove(this);
-            closeAndRelease(pool, ch);
+            // 不提前 remove(this)：保留在 pipeline 尾部吸收关闭期 PrematureChannelClosureException
+            closeAndRelease(pool, ctx.channel());
             AgentException e = errorMode ? httpError() : mapTransport(cause);
             sink.error(e);
         }
@@ -590,8 +754,9 @@ public final class NettyHttpClient implements AutoCloseable {
             if (finished) {
                 return;
             }
-            if (ctx != null) {
-                fail(ctx, cause);
+            ChannelHandlerContext c = this.ctx;
+            if (c != null) {
+                fail(c, cause);
             } else {
                 finished = true;
                 sink.error(mapTransport(cause));

@@ -16,6 +16,7 @@ import java.util.List;
 public final class OllamaChatEventParser {
 
     private boolean doneEmitted;
+    private int toolIndex;
 
     public List<ChatEvent> parse(SseFrame frame) {
         try {
@@ -26,9 +27,22 @@ public final class OllamaChatEventParser {
                         root.get("error").asText(), false));
                 return events;
             }
-            String content = root.path("message").path("content").asText("");
+            JsonNode message = root.path("message");
+            String content = message.path("content").asText("");
             if (!content.isEmpty()) {
                 events.add(ChatEvent.token(content));
+            } else if (!message.path("thinking").asText("").isEmpty()) {
+                events.add(ChatEvent.heartbeat());
+            }
+            for (JsonNode tc : message.path("tool_calls")) {
+                JsonNode fn = tc.path("function");
+                String name = fn.path("name").asText("");
+                if (!name.isBlank()) {
+                    String id = tc.path("id").asText(name);
+                    events.add(new ChatEvent.ToolCallCompleteEvent(
+                            toolIndex++, id.isBlank() ? name : id, name,
+                            com.agent.tool.ToolCallParser.parse(fn.path("arguments"))));
+                }
             }
             if (root.path("done").asBoolean(false)) {
                 int prompt = root.path("prompt_eval_count").asInt(0);

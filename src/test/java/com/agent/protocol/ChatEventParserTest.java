@@ -188,4 +188,186 @@ class ChatEventParserTest {
         assertThat(events).hasSize(1);
         assertThat(((ChatEvent.ErrorEvent) events.get(0)).message()).isEqualTo("配额不足");
     }
+
+    // ---------------------------------------------------------------- 流式思考模型保活
+
+    @Test
+    void openaiReasoningContentEmitsHeartbeatWithoutPollutingTokens() {
+        OpenAIChatEventParser parser = new OpenAIChatEventParser();
+
+        // 推理增量（reasoning_content / reasoning）刷新首包与活跃状态
+        List<ChatEvent> r1 = parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"content\":null,\"reasoning_content\":\"先想一想\"}}]}"));
+        assertThat(r1).hasSize(1);
+        assertThat(r1.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+
+        List<ChatEvent> r2 = parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"reasoning\":\"继续推理\"}}]}"));
+        assertThat(r2).hasSize(1);
+        assertThat(r2.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+
+        // 空值 / null 不发心跳
+        assertThat(parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"content\":\"\",\"reasoning_content\":null}}]}"))).isEmpty();
+        assertThat(parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"reasoning_content\":\"\"}}]}"))).isEmpty();
+
+        // 同帧已有正文时直接发 TokenEvent，不重复发心跳
+        List<ChatEvent> mixed = parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"content\":\"结论\",\"reasoning_content\":\"收尾\"}}]}"));
+        assertThat(mixed).hasSize(1);
+        assertThat(((ChatEvent.TokenEvent) mixed.get(0)).delta()).isEqualTo("结论");
+    }
+
+    @Test
+    void claudeResponsesOllamaReasoningDeltasEmitHeartbeat() {
+        ClaudeEventParser claude = new ClaudeEventParser();
+        List<ChatEvent> c = claude.parse(frame("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"分析中\"}}"));
+        assertThat(c).hasSize(1);
+        assertThat(c.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+
+        com.agent.protocol.openai.OpenAIResponsesEventParser responses =
+                new com.agent.protocol.openai.OpenAIResponsesEventParser();
+        List<ChatEvent> r = responses.parse(frame("response.reasoning_summary_text.delta",
+                "{\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"步骤1\"}"));
+        assertThat(r).hasSize(1);
+        assertThat(r.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+
+        OllamaChatEventParser ollama = new OllamaChatEventParser();
+        List<ChatEvent> o = ollama.parse(frame(null,
+                "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"思考中\"},\"done\":false}"));
+        assertThat(o).hasSize(1);
+        assertThat(o.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+    }
+
+    @Test
+    void openaiToolCallDeltaEmptyNameOrIdDoesNotOverwriteFirstChunk() {
+        // SiliconFlow / vLLM (如 Qwen3) 常见格式：后续 tool_calls 增量帧带 id="" 和 name=""
+        OpenAIChatEventParser parser = new OpenAIChatEventParser();
+        parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\","
+                        + "\"function\":{\"name\":\"use_skill\",\"arguments\":\"{\\\"id\\\":\"}}]}}]}"));
+        List<ChatEvent> second = parser.parse(frame(null,
+                "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"\","
+                        + "\"function\":{\"name\":\"\",\"arguments\":\"\\\"demo\\\"}\"}}]}}]}"));
+        assertThat(second).hasSize(1);
+        ChatEvent.ToolCallDeltaEvent delta = (ChatEvent.ToolCallDeltaEvent) second.get(0);
+        assertThat(delta.id()).isEqualTo("call_abc");
+        assertThat(delta.name()).isEqualTo("use_skill");
+
+        List<ChatEvent> done = parser.parse(frame(null, "[DONE]"));
+        assertThat(done).hasSize(2);
+        ChatEvent.ToolCallCompleteEvent complete = (ChatEvent.ToolCallCompleteEvent) done.get(0);
+        assertThat(complete.id()).isEqualTo("call_abc");
+        assertThat(complete.name()).isEqualTo("use_skill");
+        assertThat(complete.arguments()).containsEntry("id", "demo");
+    }
+
+    @Test
+    void openaiResponsesStreamingFunctionCallLifecycle() {
+        com.agent.protocol.openai.OpenAIResponsesEventParser parser =
+                new com.agent.protocol.openai.OpenAIResponsesEventParser();
+        List<ChatEvent> added = parser.parse(frame("response.output_item.added",
+                "{\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\","
+                        + "\"call_id\":\"call_1\",\"name\":\"weather\",\"arguments\":\"\"}}"));
+        assertThat(added).hasSize(1);
+        assertThat(added.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+
+        List<ChatEvent> delta = parser.parse(frame("response.function_call_arguments.delta",
+                "{\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"city\\\":\\\"北京\\\"}\"}"));
+        assertThat(delta).hasSize(1);
+        assertThat(((ChatEvent.ToolCallDeltaEvent) delta.get(0)).name()).isEqualTo("weather");
+
+        List<ChatEvent> argDone = parser.parse(frame("response.function_call_arguments.done",
+                "{\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"}"));
+        assertThat(argDone).hasSize(1);
+        ChatEvent.ToolCallCompleteEvent tc = (ChatEvent.ToolCallCompleteEvent) argDone.get(0);
+        assertThat(tc.id()).isEqualTo("call_1");
+        assertThat(tc.name()).isEqualTo("weather");
+        assertThat(tc.arguments()).containsEntry("city", "北京");
+
+        // 随后的 output_item.done 不重复发射
+        assertThat(parser.parse(frame("response.output_item.done",
+                "{\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\","
+                        + "\"call_id\":\"call_1\",\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"}}")))
+                .isEmpty();
+    }
+
+    @Test
+    void ollamaStreamingToolCallsParsed() {
+        OllamaChatEventParser parser = new OllamaChatEventParser();
+        List<ChatEvent> events = parser.parse(frame(null,
+                "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"function\":{\"name\":\"search\",\"arguments\":{\"q\":\"java\"}}}]},\"done\":true}"));
+        assertThat(events).anySatisfy(e -> {
+            assertThat(e).isInstanceOf(ChatEvent.ToolCallCompleteEvent.class);
+            ChatEvent.ToolCallCompleteEvent tc = (ChatEvent.ToolCallCompleteEvent) e;
+            assertThat(tc.name()).isEqualTo("search");
+            assertThat(tc.arguments()).containsEntry("q", "java");
+        });
+    }
+
+    @Test
+    void geminiThoughtPartEmitsHeartbeatWithoutPollutingText() {
+        com.agent.protocol.gemini.GeminiEventParser parser = new com.agent.protocol.gemini.GeminiEventParser();
+        List<ChatEvent> events = parser.parse(frame(null,
+                "{\"candidates\":[{\"content\":{\"parts\":["
+                        + "{\"thought\":true,\"text\":\"内部思考\"},"
+                        + "{\"text\":\"最终回答\"}]}}]}"));
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0)).isInstanceOf(ChatEvent.HeartbeatEvent.class);
+        assertThat(((ChatEvent.TokenEvent) events.get(1)).delta()).isEqualTo("最终回答");
+    }
+
+    @Test
+    void claudeAndGeminiMergeConsecutiveToolResultsIntoSingleUserTurn() throws Exception {
+        com.agent.contract.ChatRequest req = com.agent.contract.ChatRequest.builder()
+                .addMessage(com.agent.contract.Message.system("s1"))
+                .addMessage(com.agent.contract.Message.system("s2"))
+                .addMessage(com.agent.contract.Message.user("hi"))
+                .addMessage(com.agent.contract.Message.assistantWithTools("", List.of(
+                        new com.agent.contract.ToolCall("c1", "t1", java.util.Map.of("a", 1)),
+                        new com.agent.contract.ToolCall("c2", "t2", java.util.Map.of("b", 2)))))
+                .addMessage(com.agent.contract.Message.tool("c1", "r1"))
+                .addMessage(com.agent.contract.Message.tool("c2", "r2"))
+                .build();
+
+        com.agent.model.Provider claudeP = com.agent.model.Provider.builder(
+                        "c", com.agent.model.ProviderType.ANTHROPIC_MESSAGES)
+                .baseUrl("http://localhost").apiKey("k").build();
+        com.fasterxml.jackson.databind.JsonNode claudeBody = com.agent.serialize.JacksonConfig.mapper()
+                .readTree(new com.agent.protocol.claude.ClaudeAdapter()
+                        .buildRequest(claudeP, com.agent.model.ModelConfig.of("m", "c", "claude"), req, false).body());
+        // user -> assistant(2 tool_use) -> 单条 user(2 tool_result)
+        assertThat(claudeBody.path("messages")).hasSize(3);
+        assertThat(claudeBody.path("messages").get(2).path("role").asText()).isEqualTo("user");
+        assertThat(claudeBody.path("messages").get(2).path("content")).hasSize(2);
+
+        com.agent.model.Provider geminiP = com.agent.model.Provider.builder(
+                        "g", com.agent.model.ProviderType.GEMINI)
+                .baseUrl("http://localhost").apiKey("k").build();
+        com.fasterxml.jackson.databind.JsonNode geminiBody = com.agent.serialize.JacksonConfig.mapper()
+                .readTree(new com.agent.protocol.gemini.GeminiAdapter()
+                        .buildRequest(geminiP, com.agent.model.ModelConfig.of("m", "g", "gemini"), req, false).body());
+        assertThat(geminiBody.path("systemInstruction").path("parts").get(0).path("text").asText())
+                .isEqualTo("s1\ns2");
+        assertThat(geminiBody.path("contents")).hasSize(3);
+        assertThat(geminiBody.path("contents").get(2).path("parts")).hasSize(2);
+    }
+
+    @Test
+    void toolCallParserAndSchemaValidatorAreNullSafeAndFlexibleAcrossProviders() {
+        assertThat(com.agent.tool.ToolCallParser.parse(" null ")).isEmpty();
+        assertThat(com.agent.tool.ToolCallParser.parse((com.fasterxml.jackson.databind.JsonNode) null)).isEmpty();
+        assertThat(com.agent.tool.ToolSchemaValidator.validate(null, null)).isEmpty();
+
+        com.agent.contract.ToolSpec spec = new com.agent.contract.ToolSpec("add", "sum",
+                java.util.Map.of("type", "object",
+                        "properties", java.util.Map.of("n", java.util.Map.of("type", "integer")),
+                        "required", List.of("n")));
+        // 模型输出整数型浮点 2.0 也应通过 integer 校验
+        assertThat(com.agent.tool.ToolSchemaValidator.validate(java.util.Map.of("n", 2.0), spec)).isEmpty();
+        assertThat(com.agent.tool.ToolSchemaValidator.validate(java.util.Map.of("n", 2.5), spec)).hasSize(1);
+    }
 }

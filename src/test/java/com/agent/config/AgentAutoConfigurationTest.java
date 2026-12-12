@@ -2,9 +2,13 @@ package com.agent.config;
 
 import com.agent.Agent;
 import com.agent.model.ModelRegistry;
+import com.agent.resilience.ResilienceManager;
+import com.agent.transport.NettyHttpClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -57,5 +61,38 @@ class AgentAutoConfigurationTest {
                         "spring.agent.gate.human-gate=true",
                         "spring.agent.gate.model=openai:main")
                 .run(ctx -> assertThat(ctx).hasSingleBean(com.agent.pipeline.impl.HumanizeInterceptor.class));
+    }
+
+    @Test
+    void wiresResilienceAndTransportConfigIntoAgent() {
+        runner.withPropertyValues(
+                        "spring.agent.resilience.enabled=false",
+                        "spring.agent.resilience.retry-max-attempts=5",
+                        "spring.agent.resilience.request-timeout=45s",
+                        "spring.agent.resilience.first-token-timeout=20s",
+                        "spring.agent.resilience.inter-event-idle=15s",
+                        "spring.agent.transport.connect-timeout-ms=3210",
+                        "spring.agent.transport.request-timeout-ms=12345",
+                        "spring.agent.transport.idle-timeout-sec=77")
+                .run(ctx -> {
+                    Agent agent = ctx.getBean(Agent.class);
+                    ResilienceManager resilience = ctx.getBean(ResilienceManager.class);
+                    NettyHttpClient http = ctx.getBean(NettyHttpClient.class);
+
+                    // Agent 与拦截器共享同一份 ResilienceManager 及配置，避免 enabled=false 双层重试
+                    assertThat(agent.resilience()).isSameAs(resilience);
+                    assertThat(agent.config().resilience()).isSameAs(resilience.config());
+                    assertThat(agent.config().resilience().enabled()).isFalse();
+                    assertThat(agent.config().resilience().retryMaxAttempts()).isEqualTo(5);
+                    assertThat(agent.config().resilience().requestTimeout()).isEqualTo(Duration.ofSeconds(45));
+                    assertThat(agent.config().resilience().firstTokenTimeout()).isEqualTo(Duration.ofSeconds(20));
+                    assertThat(agent.config().resilience().interEventIdle()).isEqualTo(Duration.ofSeconds(15));
+
+                    assertThat(agent.config().httpClient()).isSameAs(http);
+                    assertThat(agent.config().transport()).isSameAs(http.config());
+                    assertThat(agent.config().transport().connectTimeoutMs()).isEqualTo(3210);
+                    assertThat(agent.config().transport().requestTimeoutMs()).isEqualTo(12345);
+                    assertThat(agent.config().transport().idleTimeoutSec()).isEqualTo(77);
+                });
     }
 }

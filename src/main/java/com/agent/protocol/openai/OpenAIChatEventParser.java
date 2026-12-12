@@ -18,6 +18,9 @@ import java.util.Map;
  */
 public final class OpenAIChatEventParser {
 
+    /** 单个工具参数累积字符上限（4MB），防止异常无限流撑爆堆内存。 */
+    private static final int MAX_TOOL_ARGS_CHARS = 4 * 1024 * 1024;
+
     private final Map<Integer, ToolAccumulator> tools = new LinkedHashMap<>();
     private String finishReason;
     private boolean doneEmitted;
@@ -30,6 +33,9 @@ public final class OpenAIChatEventParser {
 
     public List<ChatEvent> parse(SseFrame frame) {
         try {
+            if (frame.isHeartbeat()) {
+                return List.of(ChatEvent.heartbeat());
+            }
             String text = frame.dataAsText().trim();
             if ("[DONE]".equals(text)) {
                 return done();
@@ -64,21 +70,43 @@ public final class OpenAIChatEventParser {
                             int index = tc.path("index").asInt(0);
                             ToolAccumulator acc = tools.computeIfAbsent(index, i -> new ToolAccumulator());
                             if (tc.hasNonNull("id")) {
-                                acc.id = tc.get("id").asText();
+                                String id = tc.get("id").asText();
+                                // 部分 OpenAI 兼容平台（如 SiliconFlow/vLLM）后续增量帧会带空串 id，不得覆盖首帧 id
+                                if (!id.isEmpty()) {
+                                    acc.id = id;
+                                }
                             }
                             JsonNode fn = tc.get("function");
                             if (fn != null) {
                                 if (fn.hasNonNull("name")) {
-                                    acc.name = fn.get("name").asText();
+                                    String name = fn.get("name").asText();
+                                    // 忽略后续增量帧里的空串 name；兼容每帧重复完整名与分片拼接两种形态
+                                    if (!name.isEmpty()) {
+                                        if (acc.name.isEmpty()) {
+                                            acc.name = name;
+                                        } else if (!acc.name.equals(name)) {
+                                            acc.name = acc.name + name;
+                                        }
+                                    }
                                 }
                                 String argsDelta = fn.path("arguments").asText("");
                                 if (!argsDelta.isEmpty()) {
+                                    if (acc.args.length() + argsDelta.length() > MAX_TOOL_ARGS_CHARS) {
+                                        return List.of(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
+                                                "工具参数超过最大允许长度（" + MAX_TOOL_ARGS_CHARS + " chars）", false));
+                                    }
                                     acc.args.append(argsDelta);
                                     events.add(new ChatEvent.ToolCallDeltaEvent(
                                             index, acc.id, acc.name, argsDelta));
                                 }
                             }
                         }
+                    }
+                    // 思考模型推理增量或 tool_calls 首帧（仅有 id/name 尚无 arguments）：
+                    // 本帧无其他事件时发 HeartbeatEvent 刷新首包与空闲计时
+                    if (events.isEmpty() && (hasNonEmptyText(delta, "reasoning_content", "reasoning")
+                            || (toolCalls != null && toolCalls.isArray() && !toolCalls.isEmpty()))) {
+                        events.add(ChatEvent.heartbeat());
                     }
                 }
                 String fr = choice.path("finish_reason").asText(null);
@@ -99,11 +127,26 @@ public final class OpenAIChatEventParser {
     public List<ChatEvent> done() {
         List<ChatEvent> events = new ArrayList<>(tools.size() + 1);
         if (!doneEmitted) {
-            tools.forEach((index, acc) -> events.add(new ChatEvent.ToolCallCompleteEvent(
-                    index, acc.id, acc.name, com.agent.tool.ToolCallParser.parse(acc.args.toString()))));
+            tools.forEach((index, acc) -> {
+                if (acc.id.isEmpty() && acc.name.isEmpty() && acc.args.isEmpty()) {
+                    return;   // 跳过空占位 tool_calls 帧
+                }
+                events.add(new ChatEvent.ToolCallCompleteEvent(
+                        index, acc.id, acc.name, com.agent.tool.ToolCallParser.parse(acc.args.toString())));
+            });
             events.add(new ChatEvent.DoneEvent(finishReason == null ? "stop" : finishReason));
             doneEmitted = true;
         }
         return events;
+    }
+
+    private static boolean hasNonEmptyText(JsonNode node, String... fields) {
+        for (String field : fields) {
+            JsonNode v = node.get(field);
+            if (v != null && v.isTextual() && !v.asText().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

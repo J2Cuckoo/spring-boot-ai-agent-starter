@@ -63,11 +63,12 @@ public final class OpenAIAdapter implements com.agent.protocol.ProtocolAdapter {
                 ArrayNode tcs = node.putArray("tool_calls");
                 for (com.agent.contract.ToolCall tc : m.toolCalls()) {
                     ObjectNode t = tcs.addObject();
-                    t.put("id", tc.id());
+                    t.put("id", tc.id() == null ? "" : tc.id());
                     t.put("type", "function");
                     ObjectNode fn = t.putObject("function");
-                    fn.put("name", tc.name());
-                    fn.put("arguments", JacksonConfig.mapper().valueToTree(tc.arguments()).toString());
+                    fn.put("name", tc.name() == null ? "" : tc.name());
+                    fn.put("arguments", JacksonConfig.mapper().valueToTree(
+                            tc.arguments() == null ? Map.of() : tc.arguments()).toString());
                 }
             }
         }
@@ -101,11 +102,13 @@ public final class OpenAIAdapter implements com.agent.protocol.ProtocolAdapter {
         extra.putAll(request.extra());
         extra.forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
 
-        return HttpRequestSpec.builder()
+        HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(join(provider.baseUrl(), "/chat/completions"))
-                .header("Authorization", "Bearer " + provider.apiKey())
-                .body(body.toString())
-                .build();
+                .body(body.toString());
+        if (provider.apiKey() != null && !provider.apiKey().isBlank()) {
+            spec.header("Authorization", "Bearer " + provider.apiKey());
+        }
+        return spec.build();
     }
 
     @Override
@@ -133,12 +136,17 @@ public final class OpenAIAdapter implements com.agent.protocol.ProtocolAdapter {
             if (content != null && !content.isEmpty()) {
                 events.add(ChatEvent.token(content));
             }
+            int fallbackIndex = 0;
             for (JsonNode tc : message.path("tool_calls")) {
+                String name = tc.path("function").path("name").asText("");
+                if (name.isBlank()) {
+                    continue;
+                }
                 events.add(new ChatEvent.ToolCallCompleteEvent(
-                        tc.path("index").asInt(0),
+                        tc.path("index").asInt(fallbackIndex++),
                         tc.path("id").asText(""),
-                        tc.path("function").path("name").asText(""),
-                        com.agent.tool.ToolCallParser.parse(tc.path("function").path("arguments").asText("{}"))));
+                        name,
+                        com.agent.tool.ToolCallParser.parse(tc.path("function").path("arguments"))));
             }
             JsonNode usage = root.path("usage");
             if (usage.has("total_tokens")) {

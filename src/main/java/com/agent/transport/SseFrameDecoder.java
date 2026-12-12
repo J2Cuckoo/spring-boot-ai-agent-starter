@@ -1,5 +1,7 @@
 package com.agent.transport;
 
+import com.agent.contract.AgentException;
+import com.agent.contract.ErrorCodes;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelHandlerContext;
@@ -14,16 +16,25 @@ import io.netty.handler.codec.http.LastHttpContent;
  */
 public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
 
+    /** 默认单帧最大累积字节（16MB），防止无边界畸形流撑爆堆外内存。 */
+    public static final int DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
     /** 流结束信号（用户事件）。 */
     public enum StreamEnd { INSTANCE }
 
     private final FrameMode mode;
+    private final int maxFrameBytes;
     private ByteBuf cumulation;
     /** 自 readerIndex 起已扫描过且未命中边界的字节数：下轮只续扫尾部重叠区，避免大帧 O(n²) 重扫。 */
     private int scanned;
 
     public SseFrameDecoder(FrameMode mode) {
+        this(mode, DEFAULT_MAX_FRAME_BYTES);
+    }
+
+    public SseFrameDecoder(FrameMode mode, int maxFrameBytes) {
         this.mode = mode;
+        this.maxFrameBytes = maxFrameBytes;
     }
 
     @Override
@@ -36,6 +47,12 @@ public final class SseFrameDecoder extends ChannelInboundHandlerAdapter {
             ByteBuf in = content.content();
             if (in.isReadable()) {
                 cumulate(ctx, in);
+                if (maxFrameBytes > 0 && cumulation != null && cumulation.readableBytes() > maxFrameBytes) {
+                    int size = cumulation.readableBytes();
+                    release();
+                    throw new AgentException(ErrorCodes.MODEL_ERROR,
+                            "流式单帧超过最大允许长度（" + size + " > " + maxFrameBytes + " bytes）", false);
+                }
             }
             fireCompleteFrames(ctx);
             if (content instanceof LastHttpContent) {

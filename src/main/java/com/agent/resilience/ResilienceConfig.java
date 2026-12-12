@@ -3,11 +3,11 @@ package com.agent.resilience;
 import java.time.Duration;
 
 /**
- * 容错配置。超时为三段式：
+ * 容错配置。超时为三段式（默认均关闭，长耗时推理/生成不主动掐断，直到模型输出完毕或连接/协议明确报错；按需开启）：
  * <ul>
- *   <li>firstTokenTimeout：首字节超时，覆盖大上下文 prefill 静默期（0 = 关闭）</li>
- *   <li>interEventIdle：首事件之后相邻事件间的空闲超时（0 = 关闭）</li>
- *   <li>requestTimeout：整次请求总超时（0 = 关闭，默认关闭；超大 token 场景按需开启）</li>
+ *   <li>firstTokenTimeout：首字节超时，覆盖大上下文 prefill 静默期（0 = 关闭，默认关闭）</li>
+ *   <li>interEventIdle：首事件之后相邻事件间的空闲超时（0 = 关闭，默认关闭）</li>
+ *   <li>requestTimeout：整次请求总超时，含重试（0 = 关闭，默认关闭）</li>
  * </ul>
  */
 public final class ResilienceConfig {
@@ -48,8 +48,8 @@ public final class ResilienceConfig {
         return new Builder()
                 .enabled(true)
                 .requestTimeout(Duration.ZERO)
-                .firstTokenTimeout(Duration.ofMinutes(10))
-                .interEventIdle(Duration.ofMinutes(2))
+                .firstTokenTimeout(Duration.ZERO)
+                .interEventIdle(Duration.ZERO)
                 .retryMaxAttempts(3)
                 .retryBackoff(Duration.ofMillis(100))
                 .breakerEnabled(true)

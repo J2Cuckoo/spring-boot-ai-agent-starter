@@ -17,10 +17,14 @@ import java.util.Map;
  */
 public final class ClaudeEventParser {
 
+    /** 单个工具参数累积字符上限（4MB），防止异常无限流撑爆堆内存。 */
+    private static final int MAX_TOOL_ARGS_CHARS = 4 * 1024 * 1024;
+
     private final Map<Integer, ToolAccumulator> tools = new LinkedHashMap<>();
     private int inputTokens;
     private int outputTokens;
     private String stopReason;
+    private boolean doneEmitted;
 
     private static final class ToolAccumulator {
         final String id;
@@ -35,6 +39,9 @@ public final class ClaudeEventParser {
 
     public List<ChatEvent> parse(SseFrame frame) {
         try {
+            if (frame.isHeartbeat()) {
+                return List.of(ChatEvent.heartbeat());
+            }
             String event = frame.event() == null ? "" : frame.event();
             if (event.isEmpty() || "ping".equals(event)) {
                 return event.isEmpty() ? List.of() : List.of(ChatEvent.heartbeat());
@@ -47,8 +54,11 @@ public final class ClaudeEventParser {
                     JsonNode block = data.path("content_block");
                     int index = data.path("index").asInt(0);
                     if ("tool_use".equals(block.path("type").asText())) {
-                        tools.put(index, new ToolAccumulator(
-                                block.path("id").asText(""), block.path("name").asText("")));
+                        String name = block.path("name").asText("");
+                        if (!name.isBlank()) {
+                            tools.put(index, new ToolAccumulator(block.path("id").asText(""), name));
+                            events.add(ChatEvent.heartbeat());
+                        }
                     }
                 }
                 case "content_block_delta" -> {
@@ -64,9 +74,16 @@ public final class ClaudeEventParser {
                         ToolAccumulator acc = tools.get(index);
                         if (acc != null) {
                             String partial = delta.path("partial_json").asText("");
+                            if (acc.args.length() + partial.length() > MAX_TOOL_ARGS_CHARS) {
+                                return List.of(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
+                                        "工具参数超过最大允许长度（" + MAX_TOOL_ARGS_CHARS + " chars）", false));
+                            }
                             acc.args.append(partial);
                             events.add(new ChatEvent.ToolCallDeltaEvent(index, acc.id, acc.name, partial));
                         }
+                    } else if ("thinking_delta".equals(type) && !delta.path("thinking").asText("").isEmpty()) {
+                        // 扩展思考增量刷新首包/活跃状态，避免长思考触发首包超时
+                        events.add(ChatEvent.heartbeat());
                     }
                 }
                 case "content_block_stop" -> {
@@ -82,8 +99,18 @@ public final class ClaudeEventParser {
                     outputTokens = data.path("usage").path("output_tokens").asInt(outputTokens);
                 }
                 case "message_stop" -> {
-                    events.add(new ChatEvent.UsageEvent(inputTokens, outputTokens, inputTokens + outputTokens));
-                    events.add(new ChatEvent.DoneEvent(stopReason == null ? "stop" : stopReason));
+                    if (!doneEmitted) {
+                        tools.forEach((index, acc) -> {
+                            if (!acc.name.isBlank()) {
+                                events.add(new ChatEvent.ToolCallCompleteEvent(index, acc.id, acc.name,
+                                        com.agent.tool.ToolCallParser.parse(acc.args.toString())));
+                            }
+                        });
+                        tools.clear();
+                        events.add(new ChatEvent.UsageEvent(inputTokens, outputTokens, inputTokens + outputTokens));
+                        events.add(new ChatEvent.DoneEvent(stopReason == null ? "stop" : stopReason));
+                        doneEmitted = true;
+                    }
                 }
                 case "error" -> events.add(new ChatEvent.ErrorEvent(ErrorCodes.MODEL_ERROR,
                         data.path("error").path("message").asText("模型侧错误"), false));
@@ -102,13 +129,18 @@ public final class ClaudeEventParser {
 
     /** 流结束兜底（无 message_stop 时）。 */
     public List<ChatEvent> done() {
-        if (stopReason == null) {
-            List<ChatEvent> events = new ArrayList<>(tools.size() + 1);
-            tools.forEach((index, acc) -> events.add(new ChatEvent.ToolCallCompleteEvent(
-                    index, acc.id, acc.name, com.agent.tool.ToolCallParser.parse(acc.args.toString()))));
+        if (!doneEmitted) {
+            doneEmitted = true;
+            List<ChatEvent> events = new ArrayList<>(tools.size() + 2);
+            tools.forEach((index, acc) -> {
+                if (!acc.name.isBlank()) {
+                    events.add(new ChatEvent.ToolCallCompleteEvent(
+                            index, acc.id, acc.name, com.agent.tool.ToolCallParser.parse(acc.args.toString())));
+                }
+            });
             tools.clear();
             events.add(new ChatEvent.UsageEvent(inputTokens, outputTokens, inputTokens + outputTokens));
-            events.add(new ChatEvent.DoneEvent("stop"));
+            events.add(new ChatEvent.DoneEvent(stopReason == null ? "stop" : stopReason));
             return events;
         }
         return List.of();

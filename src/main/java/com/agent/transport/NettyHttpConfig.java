@@ -1,8 +1,10 @@
 package com.agent.transport;
 
 /**
- * Netty 传输配置：线程数、连接池、各类超时。默认值见 performance-tuning.md。
- * requestTimeoutMs 是非流式首响应超时（0 = 关闭）；idleTimeoutSec 是流式读空闲检测。
+ * Netty 传输配置：线程数、连接池、超时与单连接内存护栏。
+ * requestTimeoutMs（非流式首响应超时）与 idleTimeoutSec（流式读空闲检测）默认 0 = 关闭，
+ * 长连接由 TCP KeepAlive 维持并检测真实死链，避免主动误杀长耗时大模型响应；
+ * maxPendingAcquires / maxResponseBytes / maxFrameBytes 为有界护栏，防止高并发或超大响应 OOM。
  */
 public final class NettyHttpConfig {
 
@@ -13,6 +15,8 @@ public final class NettyHttpConfig {
     private final int connectTimeoutMs;
     private final int requestTimeoutMs;
     private final int idleTimeoutSec;
+    private final int maxResponseBytes;
+    private final int maxFrameBytes;
 
     private NettyHttpConfig(Builder b) {
         this.workerThreads = b.workerThreads;
@@ -22,6 +26,8 @@ public final class NettyHttpConfig {
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.requestTimeoutMs = b.requestTimeoutMs;
         this.idleTimeoutSec = b.idleTimeoutSec;
+        this.maxResponseBytes = b.maxResponseBytes;
+        this.maxFrameBytes = b.maxFrameBytes;
     }
 
     public static NettyHttpConfig defaults() {
@@ -32,12 +38,14 @@ public final class NettyHttpConfig {
         int cores = Runtime.getRuntime().availableProcessors();
         return new Builder()
                 .workerThreads(Math.max(2, cores * 2))
-                .maxConnectionsPerEndpoint(Math.max(32, cores * 8))
-                .maxPendingAcquires(65536)
+                .maxConnectionsPerEndpoint(Math.max(128, cores * 32))
+                .maxPendingAcquires(1024)
                 .acquireTimeoutMs(30_000)
                 .connectTimeoutMs(10_000)
-                .requestTimeoutMs(600_000)
-                .idleTimeoutSec(120);
+                .requestTimeoutMs(0)
+                .idleTimeoutSec(0)
+                .maxResponseBytes(64 * 1024 * 1024)
+                .maxFrameBytes(SseFrameDecoder.DEFAULT_MAX_FRAME_BYTES);
     }
 
     public int workerThreads() {
@@ -68,6 +76,14 @@ public final class NettyHttpConfig {
         return idleTimeoutSec;
     }
 
+    public int maxResponseBytes() {
+        return maxResponseBytes;
+    }
+
+    public int maxFrameBytes() {
+        return maxFrameBytes;
+    }
+
     public static final class Builder {
 
         private int workerThreads;
@@ -77,6 +93,8 @@ public final class NettyHttpConfig {
         private int connectTimeoutMs;
         private int requestTimeoutMs;
         private int idleTimeoutSec;
+        private int maxResponseBytes;
+        private int maxFrameBytes;
 
         public Builder workerThreads(int v) {
             this.workerThreads = v;
@@ -110,6 +128,18 @@ public final class NettyHttpConfig {
 
         public Builder idleTimeoutSec(int v) {
             this.idleTimeoutSec = v;
+            return this;
+        }
+
+        /** 非流式单响应最大允许字节数，0 = 不限（默认 64MB，防大响应 OOM）。 */
+        public Builder maxResponseBytes(int v) {
+            this.maxResponseBytes = v;
+            return this;
+        }
+
+        /** 流式单帧最大累积字节数，0 = 不限（默认 16MB，防无边界畸形流 OOM）。 */
+        public Builder maxFrameBytes(int v) {
+            this.maxFrameBytes = v;
             return this;
         }
 

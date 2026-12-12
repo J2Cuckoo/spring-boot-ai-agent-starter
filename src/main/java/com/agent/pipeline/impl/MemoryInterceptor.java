@@ -80,20 +80,32 @@ public class MemoryInterceptor implements Interceptor {
         return in.toBuilder().messages(messages).build();
     }
 
+    /** 单次对话写入记忆的回答字符上限：防止长流式输出在堆内存中无界累积引发 OOM。 */
+    private static final int MAX_MEMORY_ANSWER_CHARS = 65_536;
+
     @Override
     public Flux<ChatEvent> after(Flux<ChatEvent> events, InterceptorContext ctx) {
-        StringBuilder content = new StringBuilder();
-        return events
-                .doOnNext(e -> {
-                    if (e instanceof ChatEvent.TokenEvent t && t.delta() != null) {
-                        content.append(t.delta());
-                    }
-                })
-                .doFinally(signal -> {
-                    if (signal == reactor.core.publisher.SignalType.ON_COMPLETE) {
-                        persist(ctx, content.toString());   // 异步写回，不阻塞完成信号
-                    }
-                });
+        com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
+        if (options != null && Boolean.FALSE.equals(options.enabled())) {
+            return events;   // 单次调用关闭记忆：不做任何文本累积，零内存开销
+        }
+        return Flux.defer(() -> {
+            StringBuilder content = new StringBuilder();
+            return events
+                    .doOnNext(e -> {
+                        if (e instanceof ChatEvent.TokenEvent t && t.delta() != null
+                                && content.length() < MAX_MEMORY_ANSWER_CHARS) {
+                            int remain = MAX_MEMORY_ANSWER_CHARS - content.length();
+                            content.append(t.delta().length() <= remain
+                                    ? t.delta() : t.delta().substring(0, remain));
+                        }
+                    })
+                    .doFinally(signal -> {
+                        if (signal == reactor.core.publisher.SignalType.ON_COMPLETE) {
+                            persist(ctx, content.toString());   // 异步写回，不阻塞完成信号
+                        }
+                    });
+        });
     }
 
     /** 响应后写入记忆：切到 IO 池异步执行，Redis/文件往返不占完成信号线程。 */

@@ -124,4 +124,38 @@ class SseFrameDecoderTest {
         n.release();
         assertThat(nd.refCnt()).isZero();
     }
+
+    @Test
+    void smallFrameInsideLargeBufferImmediatelyReleasesLargeBackingBuffer() {
+        // 模拟 16KB 网络接收缓冲中只含一小帧：提取后大缓冲必须立刻释放，避免海量并发连接钉死 Direct Memory
+        ByteBuf backing = Unpooled.directBuffer(16384);
+        backing.writeBytes("data: {\"ok\":1}\n".getBytes(StandardCharsets.UTF_8));
+        SseFrame frame = SseStreamHandler.extract(backing, FrameMode.SSE);
+        assertThat(frame).isNotNull();
+        assertThat(backing.refCnt())
+                .as("小帧剥离拷贝后，16KB 底层直接内存必须立刻归还释放")
+                .isZero();
+        assertThat(frame.dataAsText()).isEqualTo("{\"ok\":1}");
+        frame.release();
+    }
+
+    @Test
+    void oversizedFrameWithoutDelimiterFailsFastAndReleasesCumulation() {
+        EmbeddedChannel ch = new EmbeddedChannel(new SseFrameDecoder(FrameMode.SSE, 64));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        ch.writeInbound(content("data: " + "x".repeat(100))))
+                .isInstanceOf(com.agent.contract.AgentException.class)
+                .hasMessageContaining("流式单帧超过最大允许长度");
+        ch.finishAndReleaseAll();
+    }
+
+    @Test
+    void demandCounterSaturatesAtLongMaxValueWithoutOverflow() {
+        DemandCounter counter = new DemandCounter();
+        counter.add(256);
+        counter.add(Long.MAX_VALUE);
+        assertThat(counter.hasDemand()).isTrue();
+        counter.consume();
+        assertThat(counter.hasDemand()).isTrue();
+    }
 }

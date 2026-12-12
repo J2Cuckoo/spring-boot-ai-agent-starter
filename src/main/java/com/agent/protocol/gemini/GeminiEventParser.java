@@ -16,6 +16,7 @@ import java.util.List;
 public final class GeminiEventParser {
 
     private boolean doneEmitted;
+    private int toolIndex;
 
     public List<ChatEvent> parseData(JsonNode root) {
         List<ChatEvent> events = new ArrayList<>(3);
@@ -25,19 +26,25 @@ public final class GeminiEventParser {
             return events;
         }
         JsonNode candidate = root.path("candidates").path(0);
-        int toolIndex = 0;
         for (JsonNode part : candidate.path("content").path("parts")) {
             String text = part.path("text").asText(null);
             if (text != null && !text.isEmpty()) {
-                events.add(ChatEvent.token(text));
+                if (part.path("thought").asBoolean(false)) {
+                    // Gemini 思考模型推理片段刷新活跃状态，不污染正文输出
+                    events.add(ChatEvent.heartbeat());
+                } else {
+                    events.add(ChatEvent.token(text));
+                }
                 continue;
             }
             JsonNode fc = part.get("functionCall");
             if (fc != null && !fc.isNull()) {
-                // Gemini 无 call id，以工具名充当 id，functionResponse 回填时直接使用
-                events.add(new ChatEvent.ToolCallCompleteEvent(toolIndex++,
-                        fc.path("name").asText(""), fc.path("name").asText(""),
-                        com.agent.tool.ToolCallParser.parse(fc.path("args").toString())));
+                String name = fc.path("name").asText("");
+                if (!name.isBlank()) {
+                    // Gemini 无 call id，以工具名充当 id，functionResponse 回填时直接使用
+                    events.add(new ChatEvent.ToolCallCompleteEvent(toolIndex++, name, name,
+                            com.agent.tool.ToolCallParser.parse(fc.path("args"))));
+                }
             }
         }
         JsonNode usage = root.get("usageMetadata");
@@ -57,6 +64,9 @@ public final class GeminiEventParser {
 
     public List<ChatEvent> parse(SseFrame frame) {
         try {
+            if (frame.isHeartbeat()) {
+                return List.of(ChatEvent.heartbeat());
+            }
             JsonNode root = ZeroCopyJsonParser.readTree(frame.data());
             return parseData(root);
         } catch (IOException e) {

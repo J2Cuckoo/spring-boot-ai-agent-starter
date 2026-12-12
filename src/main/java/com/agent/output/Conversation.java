@@ -1,11 +1,15 @@
 package com.agent.output;
 
 import com.agent.Agent;
+import com.agent.contract.AgentException;
 import com.agent.contract.ChatRequest;
+import com.agent.contract.ErrorCodes;
 import com.agent.contract.Message;
 import com.agent.contract.ToolSpec;
+import com.agent.resilience.TimeoutOverrides;
 import com.agent.serialize.JacksonConfig;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +35,9 @@ public final class Conversation {
     private Double temperature;
     private Integer maxTokens;
     private String using;
+    private Duration requestTimeout;
+    private Duration firstTokenTimeout;
+    private Duration interEventIdle;
     private final List<ToolSpec> tools = new ArrayList<>();
     /** 显式声明过工具（tool/tools）后不再自动注入全部注册工具。 */
     private boolean explicitTools;
@@ -141,6 +148,35 @@ public final class Conversation {
         return this;
     }
 
+    /** 本次调用单次尝试的首响应超时（覆盖全局 firstTokenTimeout；0 或负值关闭，null 沿用全局）。 */
+    public Conversation firstTokenTimeout(Duration timeout) {
+        requireActive();
+        this.firstTokenTimeout = timeout;
+        return this;
+    }
+
+    /** 本次调用总超时，含重试（覆盖全局 requestTimeout；0 或负值关闭，null 沿用全局）。 */
+    public Conversation requestTimeout(Duration timeout) {
+        requireActive();
+        this.requestTimeout = timeout;
+        return this;
+    }
+
+    /** 本次调用流式帧间空闲超时（覆盖全局 interEventIdle；0 或负值关闭，null 沿用全局）。 */
+    public Conversation interEventIdle(Duration timeout) {
+        requireActive();
+        this.interEventIdle = timeout;
+        return this;
+    }
+
+    /** 本次调用的超时覆盖（未设置时返回 {@link TimeoutOverrides#NONE}）。 */
+    public TimeoutOverrides timeoutOverrides() {
+        if (requestTimeout == null && firstTokenTimeout == null && interEventIdle == null) {
+            return TimeoutOverrides.NONE;
+        }
+        return new TimeoutOverrides(requestTimeout, firstTokenTimeout, interEventIdle);
+    }
+
     // ------------------------------------------------------------ 请求级 RAG / 记忆设置
 
     private RagSettings ragSettings;
@@ -230,12 +266,26 @@ public final class Conversation {
         // 注解驱动的字段约束：目标 POJO 的字段必须标注 @AgentJsonFormatFiled（AgentJsonSchema 负责校验）
         String schema = AgentJsonSchema.schemaInstructionFor(type);
         Conversation target = schema == null ? this : this.extraSystem(schema);
-        String raw = agent.blockingResponse(target, true).content();
+        TimeoutOverrides baseOverrides = timeoutOverrides();
+        Duration totalBudget = agent.effectiveRequestTimeout(baseOverrides);
+        boolean hasBudget = totalBudget != null && !totalBudget.isZero() && !totalBudget.isNegative();
+        long startNanos = hasBudget ? System.nanoTime() : 0L;
+        String raw = agent.blockingResponse(target, true, baseOverrides).content();
         try {
             return JacksonConfig.mapper().readValue(stripCodeFence(raw), type);
         } catch (Exception first) {
+            TimeoutOverrides retryOverrides = baseOverrides;
+            if (hasBudget) {
+                Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
+                Duration remaining = totalBudget.minus(elapsed);
+                if (remaining.compareTo(Duration.ofMillis(1)) < 0) {
+                    throw new AgentException(ErrorCodes.TIMEOUT,
+                            "请求总超时（" + totalBudget.toMillis() + "ms）", false);
+                }
+                retryOverrides = baseOverrides.withRequestTimeout(remaining);
+            }
             String hint = "上一次输出非法 JSON（" + first.getMessage() + "）。只输出符合该结构的合法 JSON。";
-            String retry = agent.blockingResponse(target.extraSystem(hint), true).content();
+            String retry = agent.blockingResponse(target.extraSystem(hint), true, retryOverrides).content();
             return parseStrict(retry, type, raw);
         }
     }

@@ -4,6 +4,7 @@ import com.agent.contract.AgentException;
 import com.agent.contract.ErrorCodes;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -13,6 +14,9 @@ import java.util.concurrent.ConcurrentMap;
  * guard() 调用零额外分配；pipeline 的 RateLimit/Retry/Timeout 拦截器即本内核在拦截链上的装配形态。
  */
 public final class ResilienceManager {
+
+    /** 熔断器与限流桶的最大 key 上限：防止动态无界模型名造成 Map 内存泄漏。 */
+    private static final int MAX_TRACKED_KEYS = 4096;
 
     private final ResilienceConfig config;
     private final ConcurrentMap<String, CircuitBreaker> breakers = new ConcurrentHashMap<>();
@@ -53,31 +57,85 @@ public final class ResilienceManager {
         if (config.rateLimitPermitsPerSecond() <= 0) {
             return true;
         }
-        TokenBucket bucket = buckets.computeIfAbsent(key,
-                k -> new TokenBucket(config.rateLimitPermitsPerSecond(), config.rateLimitBurst()));
+        TokenBucket bucket = buckets.get(key);
+        if (bucket == null) {
+            if (buckets.size() >= MAX_TRACKED_KEYS) {
+                buckets.clear();
+            }
+            bucket = buckets.computeIfAbsent(key,
+                    k -> new TokenBucket(config.rateLimitPermitsPerSecond(), config.rateLimitBurst()));
+        }
         return bucket.tryAcquire();
     }
 
-    /** 包裹冷流：重试在最外层（重订阅会重跑整个调用链），熔断/超时/心跳逐层生效。 */
+    /** 包裹冷流：外层为含全部重试在内的总超时，内层按尝试应用熔断 + 首字节/事件间保活，单次超时可触发重试。 */
     public <T> Flux<T> guard(String key, Flux<T> source) {
+        return guard(key, source, null);
+    }
+
+    /**
+     * 包裹冷流（支持单次超时覆盖）：{@code overrides} 中非空字段优先于全局 {@link ResilienceConfig}，
+     * 为空则回落全局配置；{@link Duration#ZERO} 或负值表示本次关闭该项超时。
+     */
+    public <T> Flux<T> guard(String key, Flux<T> source, TimeoutOverrides overrides) {
         if (!config.enabled()) {
-            return source;
+            if (overrides == null || overrides.isEmpty()) {
+                return source;
+            }
+            Flux<T> guarded = source;
+            if (overrides.firstTokenTimeout() != null || overrides.interEventIdle() != null) {
+                guarded = new HeartbeatKeepAlive(overrides.firstTokenTimeout(), overrides.interEventIdle())
+                        .apply(guarded);
+            }
+            if (overrides.requestTimeout() != null) {
+                guarded = new UserTimeoutGuard(overrides.requestTimeout()).guard(guarded);
+            }
+            return guarded;
         }
-        return Flux.defer(() -> {
+        UserTimeoutGuard effectiveTimeout = resolveTimeoutGuard(overrides);
+        HeartbeatKeepAlive effectiveHeartbeat = resolveHeartbeat(overrides);
+        Flux<T> retried = Flux.defer(() -> {
             if (config.breakerEnabled()) {
-                CircuitBreaker cb = breakers.computeIfAbsent(key, k -> new CircuitBreaker(
-                        config.breakerWindowSize(),
-                        config.breakerFailureRateThreshold(),
-                        config.breakerWaitDuration().toMillis()));
+                CircuitBreaker cb = breakers.get(key);
+                if (cb == null) {
+                    if (breakers.size() >= MAX_TRACKED_KEYS) {
+                        breakers.clear();
+                    }
+                    cb = breakers.computeIfAbsent(key, k -> new CircuitBreaker(
+                            config.breakerWindowSize(),
+                            config.breakerFailureRateThreshold(),
+                            config.breakerWaitDuration().toMillis()));
+                }
                 if (!cb.tryAcquire()) {
                     return Flux.error(new AgentException(ErrorCodes.CIRCUIT_OPEN,
                             "熔断开启: " + key, true));
                 }
-                return timeoutGuard.guard(heartbeat.apply(source))
-                        .doOnComplete(cb::recordSuccess)
-                        .doOnError(e -> cb.recordFailure());
+                CircuitBreaker activeBreaker = cb;
+                return effectiveHeartbeat.apply(source)
+                        .doOnComplete(activeBreaker::recordSuccess)
+                        .doOnError(e -> activeBreaker.recordFailure());
             }
-            return timeoutGuard.guard(heartbeat.apply(source));
+            return effectiveHeartbeat.apply(source);
         }).retryWhen(retryPolicy.toReactor());
+        return effectiveTimeout.guard(retried);
+    }
+
+    private UserTimeoutGuard resolveTimeoutGuard(TimeoutOverrides overrides) {
+        if (overrides == null || overrides.requestTimeout() == null) {
+            return this.timeoutGuard;
+        }
+        return new UserTimeoutGuard(overrides.requestTimeout());
+    }
+
+    private HeartbeatKeepAlive resolveHeartbeat(TimeoutOverrides overrides) {
+        if (overrides == null
+                || (overrides.firstTokenTimeout() == null && overrides.interEventIdle() == null)) {
+            return this.heartbeat;
+        }
+        Duration first = overrides.firstTokenTimeout() != null
+                ? overrides.firstTokenTimeout() : config.firstTokenTimeout();
+        Duration idle = overrides.interEventIdle() != null
+                ? overrides.interEventIdle() : config.interEventIdle();
+        return new HeartbeatKeepAlive(first, idle);
     }
 }

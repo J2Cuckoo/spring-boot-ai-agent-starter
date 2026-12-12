@@ -10,7 +10,7 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * 用户级总超时守卫：整次请求限时（从订阅起算的墙钟时长，与事件间节奏无关），
- * 超时抛 TIMEOUT（可重试）。0 或负值 = 关闭。
+ * 超时抛 TIMEOUT（不可重试）。0 或负值 = 关闭。
  */
 public final class UserTimeoutGuard {
 
@@ -47,6 +47,6 @@ public final class UserTimeoutGuard {
     }
 
     private AgentException timeoutError() {
-        return new AgentException(ErrorCodes.TIMEOUT, "请求总超时（" + timeout.toMillis() + "ms）", true);
+        return new AgentException(ErrorCodes.TIMEOUT, "请求总超时（" + timeout.toMillis() + "ms）", false);
     }
 }

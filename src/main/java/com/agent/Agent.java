@@ -19,16 +19,19 @@ import com.agent.pipeline.InterceptorChain;
 import com.agent.pipeline.InterceptorContext;
 import com.agent.pipeline.impl.MemoryInterceptor;
 import com.agent.pipeline.impl.RagInterceptor;
+import com.agent.pipeline.impl.TimeoutInterceptor;
 import com.agent.skill.SkillManager;
 import com.agent.skill.SkillTool;
 import com.agent.rag.RagStore;
 import com.agent.resilience.ResilienceManager;
+import com.agent.resilience.TimeoutOverrides;
 import com.agent.tool.ToolExecutor;
 import com.agent.transport.NettyHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -43,6 +46,8 @@ public final class Agent implements AutoCloseable {
 
     private final AgentConfig config;
     private final NettyHttpClient http;
+    /** true 表示由本 Agent 自行创建的客户端，close() 时负责释放；外部注入的由宿主管理生命周期。 */
+    private final boolean ownsHttp;
     private final ResilienceManager resilience;
     private final ToolExecutor toolExecutor;
     private final InterceptorChain pipeline;
@@ -58,8 +63,16 @@ public final class Agent implements AutoCloseable {
 
     Agent(AgentConfig config) {
         this.config = config;
-        this.http = new NettyHttpClient(config.transport());
-        this.resilience = new ResilienceManager(config.resilience());
+        if (config.httpClient() != null) {
+            this.http = config.httpClient();
+            this.ownsHttp = false;
+        } else {
+            this.http = new NettyHttpClient(config.transport());
+            this.ownsHttp = true;
+        }
+        this.resilience = config.resilienceManager() != null
+                ? config.resilienceManager()
+                : new ResilienceManager(config.resilience());
         this.toolExecutor = new ToolExecutor();
         List<com.agent.pipeline.Interceptor> interceptors = new ArrayList<>(config.interceptors());
         // Builder 模式下注册了 MemoryStore/RagStore 时自动补齐内置拦截器（Spring 装配在 AutoConfiguration 完成）
@@ -170,7 +183,9 @@ public final class Agent implements AutoCloseable {
         if (consolidator != null) {
             consolidator.close();
         }
-        http.close();
+        if (ownsHttp) {
+            http.close();
+        }
     }
 
     // ------------------------------------------------------------ 执行内部
@@ -187,23 +202,37 @@ public final class Agent implements AutoCloseable {
         return resolveModel(c).ref();
     }
 
+    /** 解析本次调用生效的总超时：优先单次覆盖，否则在容错内核或超时拦截器生效时沿用全局配置。 */
+    public Duration effectiveRequestTimeout(TimeoutOverrides overrides) {
+        if (overrides != null && overrides.requestTimeout() != null) {
+            return overrides.requestTimeout();
+        }
+        boolean timeoutActive = resilience.config().enabled()
+                || pipeline.interceptors().stream().anyMatch(i -> i instanceof TimeoutInterceptor);
+        return timeoutActive ? resilience.config().requestTimeout() : null;
+    }
+
     public Flux<ChatEvent> executeEvents(Conversation c, boolean stream) {
         ModelConfig model = resolveModel(c);
         Provider provider = config.registry().providers().require(model.provider());
         ChatRequest request = c.toRequest(stream, false);
-        return doExecute(provider, model, request, c);
+        return doExecute(provider, model, request, c, c.timeoutOverrides());
     }
 
     public ChatResponse blockingResponse(Conversation c, boolean json) {
+        return blockingResponse(c, json, c.timeoutOverrides());
+    }
+
+    public ChatResponse blockingResponse(Conversation c, boolean json, TimeoutOverrides overrides) {
         ModelConfig model = resolveModel(c);
         Provider provider = config.registry().providers().require(model.provider());
         ChatRequest request = c.toRequest(false, json);
-        List<ChatEvent> events = doExecute(provider, model, request, c).collectList().block();
+        List<ChatEvent> events = doExecute(provider, model, request, c, overrides).collectList().block();
         return aggregate(events);
     }
 
     private Flux<ChatEvent> doExecute(Provider provider, ModelConfig model, ChatRequest request,
-                                      Conversation conversation) {
+                                      Conversation conversation, TimeoutOverrides overrides) {
         InterceptorContext ctx = new InterceptorContext(model.ref(), model, this);
         String userPrompt = lastUserPrompt(request);
         if (userPrompt != null) {
@@ -213,6 +242,9 @@ public final class Agent implements AutoCloseable {
             // 请求级 RAG / 记忆选项：经上下文传递给对应功能拦截器
             ctx.attr(com.agent.pipeline.impl.RagInterceptor.OPTIONS_KEY, conversation.ragOptions());
             ctx.attr(com.agent.pipeline.impl.MemoryInterceptor.OPTIONS_KEY, conversation.memoryOptions());
+        }
+        if (overrides != null && !overrides.isEmpty()) {
+            ctx.attr(TimeoutOverrides.CTX_KEY, overrides);
         }
         AbstractModelExecutor executor = executors.computeIfAbsent(provider.type(),
                 t -> ModelExecutorFactory.create(t, http, resilience, toolExecutor));
@@ -298,8 +330,18 @@ public final class Agent implements AutoCloseable {
             return this;
         }
 
+        public Builder httpClient(NettyHttpClient client) {
+            cb.httpClient(client);
+            return this;
+        }
+
         public Builder resilience(com.agent.resilience.ResilienceConfig config) {
             cb.resilience(config);
+            return this;
+        }
+
+        public Builder resilienceManager(ResilienceManager manager) {
+            cb.resilienceManager(manager);
             return this;
         }
 

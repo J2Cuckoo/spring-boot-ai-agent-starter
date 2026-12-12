@@ -46,11 +46,12 @@ final class NettyChannelPoolHandler implements ChannelPoolHandler {
             engine.setSSLParameters(params);
             p.addLast(ssl);
         }
-        p.addLast(new HttpClientCodec(16384, 32768, 65536, true));
+        p.addLast(new HttpClientCodec(16384, 32768, 8192, true));
         p.addLast(new HttpContentDecompressor());
-        // 读空闲检测：流式响应收到首字节后，相邻数据间隔超时由 StreamBridge 判空闲断流；
-        // 首字节前的 prefill 静默期不触发断流（交给 resilience 层首字节超时）
-        p.addLast(new IdleStateHandler(config.idleTimeoutSec(), 0, 0, TimeUnit.SECONDS));
+        // 读空闲检测：仅当显式配置 idleTimeoutSec > 0 时装配；默认 0 不装配，长连接交由 TCP KeepAlive 检活
+        if (config.idleTimeoutSec() > 0) {
+            p.addLast(new IdleStateHandler(config.idleTimeoutSec(), 0, 0, TimeUnit.SECONDS));
+        }
     }
 
     @Override
