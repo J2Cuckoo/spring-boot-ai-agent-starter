@@ -77,7 +77,7 @@ class SkillToolTest {
             String result = tool.execute(Map.of("skill", "pricing"));
 
             // 使用的那一刻打印，并把技能说明全文返回给模型
-            assertThat(logs.messages()).containsExactly("使用技能：定价分析（pricing）");
+            assertThat(logs.messages()).containsExactly("used skill :pricing");
             assertThat(logs.events()).allMatch(e -> e.getLevel() == Level.INFO);
             assertThat(result).isEqualTo("已加载技能「定价分析」，请按以下说明处理当前请求：\n\n" + PRICING);
         }
@@ -92,7 +92,7 @@ class SkillToolTest {
 
             assertThat(result).isEqualTo("回显：你好");
             assertThat(echo.argsSeen).containsExactly(Map.of("text", "你好"));
-            assertThat(logs.messages()).containsExactly("使用技能：回显（echo）");
+            assertThat(logs.messages()).containsExactly("used skill :echo");
         }
     }
 
@@ -249,7 +249,7 @@ class SkillToolTest {
                     .build();
             ChatRequest out = tool.before(hit, context).block();
             assertThat(out.messages().get(0).content()).contains("请按三步整合项目。");
-            assertThat(logs.messages()).containsExactly("使用技能：plan-skill");
+            assertThat(logs.messages()).containsExactly("used skill :plan-skill");
             assertThat(context.<List<String>>attr(SkillTool.USED_SKILLS_KEY)).containsExactly("plan-skill");
         }
 

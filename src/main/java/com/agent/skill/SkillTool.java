@@ -500,9 +500,10 @@ public final class SkillTool implements Tool, Interceptor {
         return result.success() ? output : "技能「" + label(executable.name(), executable.id()) + "」执行失败：" + output;
     }
 
-    /** 记录一次技能使用：模型按语义调用技能，或自动编排执行技能子任务时调用。 */
+    /** 记录一次技能使用：模型按语义调用技能，触发词/显式激活，或自动编排执行技能子任务时调用。 */
     public static void recordUse(String name, String id) {
-        log.info("使用技能：{}", label(name, id));
+        String skillId = id != null && !id.isBlank() ? id : name;
+        log.info("used skill :{}", skillId);
     }
 
     /** 技能的展示名：名称（标识）；名称与标识相同时只显示标识。 */

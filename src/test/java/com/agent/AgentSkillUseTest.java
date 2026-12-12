@@ -141,7 +141,7 @@ class AgentSkillUseTest {
                 List<String> requests = platform.requests();
                 assertThat(requests).hasSize(2);
                 // 使用的那一刻打印，且只打印这一次
-                assertThat(logs.messages()).containsExactly("使用技能：定价分析（pricing）");
+                assertThat(logs.messages()).containsExactly("used skill :pricing");
                 assertThat(logs.events()).allMatch(e -> e.getLevel() == Level.INFO);
                 // 提示词里只有技能清单，技能说明全文用到时才加载
                 assertThat(systemOf(requests.get(0))).isEqualTo(skills.catalog() + "\n");
@@ -172,7 +172,7 @@ class AgentSkillUseTest {
                 assertThat(agent.chat("请回声一下").write()).isEqualTo(ANSWER);
 
                 // 已注册技能带入参执行，执行结果回填给模型
-                assertThat(logs.messages()).containsExactly("使用技能：回显（echo）");
+                assertThat(logs.messages()).containsExactly("used skill :echo");
                 assertThat(platform.requests().get(1)).contains("回显：你好");
             }
         }
@@ -188,7 +188,7 @@ class AgentSkillUseTest {
 
                 assertThat(result).isEqualTo(ANSWER);
                 assertThat(platform.requests()).hasSize(2);
-                assertThat(logs.messages()).containsExactly("使用技能：定价分析（pricing）");
+                assertThat(logs.messages()).containsExactly("used skill :pricing");
             }
         }
     }
@@ -231,7 +231,7 @@ class AgentSkillUseTest {
             assertThat(requests).hasSize(2);
             assertThat(requests.get(0)).contains("\"enum\":[\"host-tool\",\"echo\"]");
             assertThat(requests.get(1)).contains("宿主自带的专属工具说明");
-            assertThat(logs.messages()).containsExactly("使用技能：宿主技能（host-tool）");
+            assertThat(logs.messages()).containsExactly("used skill :host-tool");
         }
     }
 
@@ -257,14 +257,14 @@ class AgentSkillUseTest {
             JsonNode explicit = agent.chat("整理一下").skill("story-plan").write(JsonNode.class);
             assertThat(explicit.path("title").asText()).isEqualTo("星海纪元");
             assertThat(platform.requests().get(0)).contains("必须输出规范书名。");
-            assertThat(logs.messages()).containsExactly("使用技能：故事立项（story-plan）");
+            assertThat(logs.messages()).containsExactly("used skill :story-plan");
 
             // 2) 未显式调用 .skill，但命中 triggers 时同样自动激活并打日志
             JsonNode triggered = agent.chat("请帮我立项整合").write(JsonNode.class);
             assertThat(triggered.path("title").asText()).isEqualTo("星海纪元");
             assertThat(platform.requests().get(1)).contains("必须输出规范书名。");
             assertThat(logs.messages()).containsExactly(
-                    "使用技能：故事立项（story-plan）", "使用技能：故事立项（story-plan）");
+                    "used skill :story-plan", "used skill :story-plan");
         }
     }
 

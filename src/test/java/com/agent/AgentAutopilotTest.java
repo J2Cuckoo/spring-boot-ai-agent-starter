@@ -247,7 +247,7 @@ class AgentAutopilotTest {
                 assertThat(result).isEqualTo("回声结论");
 
                 // 执行技能子任务的那一刻打印，且只打印这一次；其余模型交互没有使用技能，不打印
-                assertThat(logs.messages()).containsExactly("使用技能：回显（echo）");
+                assertThat(logs.messages()).containsExactly("used skill :echo");
                 assertThat(echo.argsSeen).containsExactly(Map.of("text", "你好"));
                 // 技能工具在编排内部的每一次模型交互中都可用，模型可自行按语义调用
                 assertThat(platform.requests()).isNotEmpty()

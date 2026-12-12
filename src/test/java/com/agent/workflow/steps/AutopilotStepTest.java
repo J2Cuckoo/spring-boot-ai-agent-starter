@@ -198,7 +198,7 @@ class AutopilotStepTest {
 
             // 拆解按语义选定的两个技能子任务：各在执行时打印一次；标准、拆解、核验、整合没有使用技能，不打印
             assertThat(logs.messages()).containsExactlyInAnyOrder(
-                    "使用技能：search 技能（search）", "使用技能：translate 技能（translate）");
+                    "used skill :search", "used skill :translate");
         }
     }
 
