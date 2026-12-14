@@ -357,7 +357,7 @@ public final class Conversation {
         if (json) {
             sb.append("只输出合法 JSON。");
         }
-        String fullSystem = sb.length() == 0 ? null : sb.toString();
+        String fullSystem = sb.isEmpty() ? null : sb.toString();
         if (fullSystem != null) {
             if (!messages.isEmpty() && messages.get(0).role() == Message.Role.SYSTEM) {
                 messages.set(0, Message.system(messages.get(0).content() + "\n" + fullSystem));
