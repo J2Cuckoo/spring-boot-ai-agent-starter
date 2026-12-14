@@ -38,7 +38,7 @@ public final class MemorySettings {
         return this;
     }
 
-    /** 会话 ID：同会话读写共享记忆（缺省模型级共享，即同模型全部会话共用一条记忆线）。 */
+    /** 会话 ID：同会话读写共享记忆（缺省模型级共享，即同模型全部会话共用一条记忆线）；即本次调用的记忆 ID，注入工具的记忆 ID 形参。 */
     public MemorySettings sessionId(String sessionId) {
         this.sessionId = sessionId;
         return this;

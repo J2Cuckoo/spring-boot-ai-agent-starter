@@ -73,6 +73,15 @@ class AnnotatedToolTest {
         }
     }
 
+    /** 带记忆 ID 形参的工具：该形参由 SDK 注入，不需要 @AgentToolParam。 */
+    static class TodoService {
+        @AgentTool(description = "查询当前用户的待办")
+        public String todos(@com.agent.contract.AgentMemoryId String memoryId,
+                            @AgentToolParam(description = "待办状态") String status) {
+            return status + "@" + memoryId;
+        }
+    }
+
     private static com.agent.contract.Tool byName(String name) {
         return ToolAnnotations.scan(new WeatherService()).stream()
                 .filter(t -> t.name().equals(name))
@@ -156,6 +165,22 @@ class AnnotatedToolTest {
         // 执行闭环：executor 已登记处理器
         assertThat(agent.tools().execute(
                 new com.agent.contract.ToolCall("1", "add", Map.of("a", Integer.valueOf(1), "b", Integer.valueOf(2))))).isEqualTo("3");
+    }
+
+    @Test
+    void memoryIdParameterIsInjectedBySdkAndHiddenFromTheModel() {
+        com.agent.contract.Tool tool = ToolAnnotations.scan(new TodoService()).get(0);
+
+        // 记忆 ID 形参不是模型生成的入参：不出现在参数定义里，也不必填
+        JsonNode schema = com.agent.serialize.JacksonConfig.mapper().valueToTree(tool.parameters());
+        assertThat(schema.path("properties").has("memoryId")).isFalse();
+        assertThat(schema.path("properties").has("status")).isTrue();
+        assertThat(schema.path("required").toString()).isEqualTo("[\"status\"]");
+
+        // 执行时取 SDK 注入的记忆 ID，不从模型参数里取；没有记忆时为 null
+        assertThat(tool.execute(Map.of("status", "open"), "s-42")).isEqualTo("open@s-42");
+        assertThat(tool.execute(Map.of("status", "open", "memoryId", "模型编造的值"), "s-42")).isEqualTo("open@s-42");
+        assertThat(tool.execute(Map.of("status", "open"))).isEqualTo("open@null");
     }
 
     @Test

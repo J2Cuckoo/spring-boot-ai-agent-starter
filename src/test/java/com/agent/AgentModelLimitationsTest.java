@@ -41,6 +41,9 @@ class AgentModelLimitationsTest {
             "{\"code\":20037,\"message\":\"Function call is not supported for this model.\",\"data\":null}";
     private static final String NO_JSON_MODE =
             "{\"message\":\"response_format json_object is not supported for this model\"}";
+    private static final String UNKNOWN_PARAMETER =
+            "{\"error\":{\"message\":\"Unrecognized request argument supplied: enable_thinking\","
+                    + "\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}";
     private static final String ANSWER = "好的。";
 
     private static String model(String body) {
@@ -145,6 +148,31 @@ class AgentModelLimitationsTest {
                 assertThat(agent.chat("再来").write(JsonNode.class).path("ok").asBoolean()).isTrue();
                 assertThat(platform.requests()).hasSize(3);
                 assertThat(platform.requests().get(2)).doesNotContain("\"response_format\"");
+                assertNothingLogged(limits, failures);
+            }
+        }
+    }
+
+    @Test
+    void rejectedThinkingSwitchIsDroppedAndTheCallProceeds() throws InterruptedException {
+        // OpenAI 对未知参数的回报原文：不认识 enable_thinking
+        try (LocalPlatform platform = LocalPlatform.start((streaming, body) -> body.contains("\"enable_thinking\"")
+                ? LocalPlatform.Reply.badRequest(UNKNOWN_PARAMETER)
+                : streaming ? LocalPlatform.Reply.sse(ANSWER) : LocalPlatform.Reply.chat(ANSWER));
+             LogCapture limits = new LogCapture(ModelLimitations.class);
+             LogCapture failures = new LogCapture(LoggingInterceptor.class)) {
+            try (Agent agent = agent(platform, "local:gpt-x")) {
+                assertThat(agent.chat("一").thinking(false).write()).isEqualTo(ANSWER);
+                List<String> requests = platform.requests();
+                // 第一次：平台拒绝带开关的请求 → SDK 按模型记住，同一次调用内去掉开关重发，调用成功
+                assertThat(requests).hasSize(2);
+                assertThat(requests.get(0)).contains("\"enable_thinking\":false");
+                assertThat(requests.get(1)).doesNotContain("enable_thinking").contains("\"name\":\"use_skill\"");
+                // 之后该模型从一开始就不带开关；工具照常
+                assertThat(agent.chat("二").thinking(false).write()).isEqualTo(ANSWER);
+                assertThat(platform.requests()).hasSize(3);
+                assertThat(platform.requests().get(2)).doesNotContain("enable_thinking").contains("\"name\":\"use_skill\"");
+                // 全程不打印任何东西
                 assertNothingLogged(limits, failures);
             }
         }

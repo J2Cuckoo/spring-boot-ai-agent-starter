@@ -112,6 +112,12 @@ public final class OpenAIResponsesAdapter implements ProtocolAdapter {
         }
         model.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
         request.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
+        // 思考模式开关：单次调用优先，其次模型、provider 的默认值；都没有时不带开关
+        Boolean thinking = request.thinking() != null ? request.thinking() : model.thinking();
+        if (thinking != null) {
+            ObjectNode reasoning = body.get("reasoning") instanceof ObjectNode node ? node : body.putObject("reasoning");
+            reasoning.put("effort", thinking ? "medium" : "none");
+        }
 
         HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(OpenAIAdapter.join(provider.baseUrl(), "/responses"))

@@ -16,6 +16,8 @@ public final class Provider {
     private final Map<String, String> headers;
     private final Double temperature;     // provider 级默认温度，其下未单独配置的模型继承
     private final Integer maxTokens;      // provider 级默认最大 token，其下未单独配置的模型继承
+    private final Boolean thinking;       // provider 级思考模式默认值，其下未单独配置的模型继承
+    private final ThinkingParam thinkingParam;   // 思考模式开关的请求参数形态（Chat Completions 协议下各平台不同）
 
     private Provider(Builder b) {
         this.name = b.name;
@@ -27,6 +29,8 @@ public final class Provider {
         this.headers = b.headers == null ? Map.of() : Map.copyOf(b.headers);
         this.temperature = b.temperature;
         this.maxTokens = b.maxTokens;
+        this.thinking = b.thinking;
+        this.thinkingParam = b.thinkingParam;
     }
 
     public static Provider openai(String apiKey) {
@@ -99,6 +103,16 @@ public final class Provider {
         return maxTokens;
     }
 
+    /** provider 级思考模式默认值：true 开启 / false 关闭 / null 由平台决定。 */
+    public Boolean thinking() {
+        return thinking;
+    }
+
+    /** 思考模式开关的请求参数形态（Chat Completions 协议下各平台不同，缺省 {@link ThinkingParam#ENABLE_THINKING}）。 */
+    public ThinkingParam thinkingParam() {
+        return thinkingParam;
+    }
+
     public static final class Builder {
 
         private final String name;
@@ -110,6 +124,8 @@ public final class Provider {
         private Map<String, String> headers;
         private Double temperature;
         private Integer maxTokens;
+        private Boolean thinking;
+        private ThinkingParam thinkingParam = ThinkingParam.ENABLE_THINKING;
 
         private Builder(String name, ProviderType type) {
             if (name == null || name.isBlank()) {
@@ -165,6 +181,18 @@ public final class Provider {
         /** provider 级默认最大 token，其下未单独配置的模型继承。 */
         public Builder maxTokens(int maxTokens) {
             this.maxTokens = Integer.valueOf(maxTokens);
+            return this;
+        }
+
+        /** provider 级思考模式默认值，其下未单独配置的模型继承。 */
+        public Builder thinking(Boolean thinking) {
+            this.thinking = thinking;
+            return this;
+        }
+
+        /** 思考模式开关的请求参数形态（Chat Completions 协议下按平台选择）。 */
+        public Builder thinkingParam(ThinkingParam thinkingParam) {
+            this.thinkingParam = thinkingParam == null ? ThinkingParam.ENABLE_THINKING : thinkingParam;
             return this;
         }
 

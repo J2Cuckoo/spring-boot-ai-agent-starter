@@ -84,6 +84,52 @@ class HttpErrorsTest {
         assertThat(HttpErrors.isToolsUnsupported(null)).isFalse();
     }
 
+    @Test
+    void rejectedThinkingSwitchIsRecognized() {
+        // OpenAI：不认识 enable_thinking 参数
+        assertThinkingRejected("{\"error\":{\"message\":\"Unrecognized request argument supplied: enable_thinking\","
+                + "\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}");
+        // 该模型不支持这个 reasoning_effort 取值
+        assertThinkingRejected("{\"error\":{\"message\":\"Invalid 'reasoning_effort': 'none' is not supported with this model.\","
+                + "\"type\":\"invalid_request_error\",\"param\":\"reasoning_effort\",\"code\":\"unsupported_value\"}}");
+        assertThinkingRejected("{\"error\":{\"message\":\"Unsupported value: 'reasoning_effort' does not support 'none' "
+                + "with this model. Supported values are: 'low', 'medium', 'high'.\",\"type\":\"invalid_request_error\"}}");
+        assertThinkingRejected("{\"error\":{\"message\":\"Unsupported parameter: 'reasoning_effort' is not supported "
+                + "with this model.\",\"type\":\"invalid_request_error\"}}");
+        // Claude：该模型不支持这种思考类型
+        assertThinkingRejected("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":"
+                + "\"\\\"thinking.type.enabled\\\" is not supported for this model. Use \\\"thinking.type.adaptive\\\" "
+                + "and \\\"output_config.effort\\\" to control thinking behavior.\"}}");
+        // 智谱：模型为强制思考，不能关闭
+        assertThinkingRejected("{\"error\":{\"code\":\"1210\",\"message\":\"当前模型不支持关闭思考模式。\"}}");
+        // Gemini：该模型不能关闭思考
+        assertThinkingRejected("{\"error\":{\"code\":400,\"message\":\"* GenerateContentRequest.generation_config."
+                + "thinking_config.thinking_budget: INVALID_ARGUMENT: Budget 0 is not supported for this model.\","
+                + "\"status\":\"INVALID_ARGUMENT\"}}");
+        // Ollama：模型不支持思考
+        assertThinkingRejected("{\"error\":\"registry.ollama.ai/library/llama3:latest does not support thinking\"}");
+
+        // 思考只是语境、被拒绝的是别的参数：不算
+        for (String body : List.of(
+                "{\"error\":{\"message\":\"Unsupported parameter: 'temperature' is not supported with thinking enabled.\"}}",
+                "{\"error\":{\"message\":\"max_tokens: 1024 < thinking.budget_tokens: 4096, which is required.\"}}",
+                // 通义千问：流式调用要求开启思考，这是使用约束，不是开关本身被拒绝
+                "{\"error\":{\"message\":\"parameter.enable_thinking must be set to true for streaming call.\","
+                        + "\"type\":\"invalid_request_error\",\"code\":\"invalid_parameter\"}}")) {
+            assertThat(HttpErrors.isThinkingUnsupported(HttpErrors.of(400, body))).as(body).isFalse();
+        }
+        // 非 4xx、非 SDK 异常都不算
+        assertThat(HttpErrors.isThinkingUnsupported(HttpErrors.of(503, "enable_thinking is not supported"))).isFalse();
+        assertThat(HttpErrors.isThinkingUnsupported(new IllegalStateException("thinking is not supported"))).isFalse();
+    }
+
+    private static void assertThinkingRejected(String body) {
+        AgentException e = HttpErrors.of(400, body);
+        assertThat(HttpErrors.isThinkingUnsupported(e)).as(body).isTrue();
+        assertThat(HttpErrors.isToolsUnsupported(e)).as(body).isFalse();
+        assertThat(HttpErrors.isJsonModeUnsupported(e)).as(body).isFalse();
+    }
+
     private static void assertHttp(AgentException e, String code, boolean retryable) {
         assertThat(e.code()).isEqualTo(code);
         assertThat(e.retryable()).isEqualTo(retryable);

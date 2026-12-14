@@ -60,4 +60,20 @@ class ModelLimitationsTest {
             assertThat(logs.events()).isEmpty();
         }
     }
+
+    @Test
+    void rejectedThinkingSwitchIsDroppedForThatModelOnlyAndNothingIsLogged() {
+        ChatRequest thinkingOff = ChatRequest.builder().thinking(false).build();
+        try (LogCapture logs = new LogCapture(ModelLimitations.class)) {
+            assertThat(limitations.apply("openai:gpt-x", thinkingOff)).isSameAs(thinkingOff);
+            // OpenAI 回报原文：不认识 enable_thinking 参数
+            assertThat(limitations.record("openai:gpt-x",
+                    platformSays("Unrecognized request argument supplied: enable_thinking")))
+                    .isEqualTo(ModelLimitations.Unsupported.THINKING);
+            assertThat(limitations.apply("openai:gpt-x", thinkingOff).thinking()).isNull();
+            // 只影响这个模型
+            assertThat(limitations.apply("openai:gpt-4o", thinkingOff)).isSameAs(thinkingOff);
+            assertThat(logs.events()).isEmpty();
+        }
+    }
 }

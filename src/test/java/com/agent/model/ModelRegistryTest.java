@@ -32,7 +32,7 @@ class ModelRegistryTest {
         ModelRegistry registry = new ModelRegistry();
         registry.registerProvider(Provider.builder("openai", ProviderType.OPENAI_CHAT_COMPLETIONS)
                 .baseUrl("https://api.openai.com/v1").apiKey("k1")
-                .temperature(0.5).maxTokens(4096)
+                .temperature(0.5).maxTokens(4096).thinking(false)
                 .build());
 
         // 未注册模型：模型名即厂商真实名，直接解析；继承 provider 级默认参数；是否存在交给平台判定
@@ -41,6 +41,7 @@ class ModelRegistryTest {
         assertThat(direct.ref()).isEqualTo("openai:gpt-x");
         assertThat(direct.temperature()).isEqualTo(0.5);
         assertThat(direct.maxTokens()).isEqualTo(4096);
+        assertThat(direct.thinking()).isFalse();
         // 带冒号的模型名（Ollama 标签）同样免注册
         registry.registerProvider(Provider.ollama("http://localhost:11434"));
         assertThat(registry.resolve("ollama:llama3:8b").modelName()).isEqualTo("llama3:8b");

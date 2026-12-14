@@ -133,7 +133,9 @@ public class AgentAutoConfiguration {
                         .baseUrl(asString(cfg.get("base-url")))
                         // provider 级默认参数：其下未单独配置的模型（含未声明、直接按真实名引用的模型）继承
                         .temperature(asDouble(cfg.get("temperature")))
-                        .maxTokens(asInt(cfg.get("max-tokens")));
+                        .maxTokens(asInt(cfg.get("max-tokens")))
+                        .thinking(asBoolean(cfg.get("thinking")))
+                        .thinkingParam(thinkingParamOf(cfg.get("thinking-param"), name));
                 String apiKey = asString(cfg.get("api-key"));
                 if (apiKey != null) {
                     builder.apiKey(apiKey);
@@ -229,6 +231,7 @@ public class AgentAutoConfiguration {
                 Map<String, Object> cfg = entry.getValue();
                 Double providerTemperature = asDouble(cfg.get("temperature"));
                 Integer providerMaxTokens = asInt(cfg.get("max-tokens"));
+                Boolean providerThinking = asBoolean(cfg.get("thinking"));
                 Object models = cfg.get("models");
                 if (!(models instanceof List<?> modelList)) {
                     continue;
@@ -239,6 +242,7 @@ public class AgentAutoConfiguration {
                         registry.registerModel(ModelConfig.builder(modelName, providerName, modelName)
                                 .temperature(providerTemperature)
                                 .maxTokens(providerMaxTokens)
+                                .thinking(providerThinking)
                                 .build());
                     } else if (item instanceof Map<?, ?> modelCfgRaw) {
                         @SuppressWarnings("unchecked")
@@ -250,6 +254,7 @@ public class AgentAutoConfiguration {
                         }
                         Integer memoryDb = modelCfg.get("memory") instanceof Map<?, ?> mem
                                 ? asInt(((Map<?, ?>) mem).get("database")) : null;
+                        Boolean modelThinking = asBoolean(modelCfg.get("thinking"));
                         Map<String, Object> extra = Map.of();
                         if (modelCfg.get("extra") instanceof Map<?, ?> ex && !ex.isEmpty()) {
                             Map<String, Object> copy = new java.util.LinkedHashMap<>();
@@ -263,6 +268,7 @@ public class AgentAutoConfiguration {
                                 .maxTokens(asInt(modelCfg.get("max-tokens")) != null
                                         ? asInt(modelCfg.get("max-tokens")) : providerMaxTokens)
                                 .stream(stream)
+                                .thinking(modelThinking != null ? modelThinking : providerThinking)
                                 .extra(extra)
                                 .memoryDatabase(memoryDb)
                                 .build());
@@ -277,10 +283,44 @@ public class AgentAutoConfiguration {
                 .temperature(m.getTemperature())
                 .maxTokens(m.getMaxTokens())
                 .stream(m.getStream())
+                .thinking(m.getThinking())
                 .extra(m.getExtra())
                 .memoryDatabase(m.getMemory().getDatabase())
                 .build()));
         return registry;
+    }
+
+    /** 只认 true / false（大小写不敏感）；其余写法按未配置处理。 */
+    private static Boolean asBoolean(Object v) {
+        if (v instanceof Boolean b) {
+            return b;
+        }
+        if (v instanceof String str && !str.isBlank()) {
+            String s = str.trim();
+            if ("true".equalsIgnoreCase(s)) {
+                return Boolean.TRUE;
+            }
+            if ("false".equalsIgnoreCase(s)) {
+                return Boolean.FALSE;
+            }
+        }
+        return null;
+    }
+
+    /** 思考模式开关的参数形态：下划线 / 中划线写法均可；未识别直接报错并列出可选值。 */
+    static com.agent.model.ThinkingParam thinkingParamOf(Object raw, String providerName) {
+        if (raw == null || raw.toString().isBlank()) {
+            return com.agent.model.ThinkingParam.ENABLE_THINKING;
+        }
+        String key = raw.toString().trim().toLowerCase(java.util.Locale.ROOT)
+                .replace('-', '_').replace(' ', '_');
+        for (com.agent.model.ThinkingParam param : com.agent.model.ThinkingParam.values()) {
+            if (param.name().equals(key)) {
+                return param;
+            }
+        }
+        throw new IllegalArgumentException("provider[" + providerName + "] 的 thinking-param 无法识别: " + raw
+                + "（可选: " + java.util.Arrays.toString(com.agent.model.ThinkingParam.values()) + "）");
     }
 
     private static Double asDouble(Object v) {

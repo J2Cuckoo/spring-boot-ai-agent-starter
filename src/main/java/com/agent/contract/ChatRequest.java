@@ -16,6 +16,7 @@ public final class ChatRequest {
     private final Boolean stream;
     private final List<ToolSpec> tools;
     private final String responseFormat;        // "json" 时注入 JSON 约束
+    private final Boolean thinking;             // 思考模式：true 开启 / false 关闭 / null 由平台决定
     private final Map<String, Object> extra;    // 厂商特定参数
 
     private ChatRequest(Builder b) {
@@ -26,6 +27,7 @@ public final class ChatRequest {
         this.stream = b.stream;
         this.tools = b.tools == null ? List.of() : List.copyOf(b.tools);
         this.responseFormat = b.responseFormat;
+        this.thinking = b.thinking;
         this.extra = b.extra == null ? Map.of() : Map.copyOf(b.extra);
     }
 
@@ -61,6 +63,11 @@ public final class ChatRequest {
         return responseFormat;
     }
 
+    /** 思考模式：true 开启 / false 关闭 / null 由平台决定。 */
+    public Boolean thinking() {
+        return thinking;
+    }
+
     public Map<String, Object> extra() {
         return extra;
     }
@@ -74,6 +81,7 @@ public final class ChatRequest {
                 .stream(stream)
                 .tools(tools)
                 .responseFormat(responseFormat)
+                .thinking(thinking)
                 .extra(extra);
     }
 
@@ -86,6 +94,7 @@ public final class ChatRequest {
         private Boolean stream;
         private List<ToolSpec> tools;
         private String responseFormat;
+        private Boolean thinking;
         private Map<String, Object> extra;
 
         public Builder model(String model) {
@@ -143,6 +152,16 @@ public final class ChatRequest {
 
         public Builder responseFormat(String responseFormat) {
             this.responseFormat = responseFormat;
+            return this;
+        }
+
+        public Builder thinking(Boolean thinking) {
+            this.thinking = thinking;
+            return this;
+        }
+
+        public Builder thinking(boolean thinking) {
+            this.thinking = Boolean.valueOf(thinking);
             return this;
         }
 

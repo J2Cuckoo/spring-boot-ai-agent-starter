@@ -11,7 +11,8 @@ import java.lang.annotation.Target;
  *
  * <p>规则：</p>
  * <ul>
- *   <li>方法每个参数必须标注 {@link AgentToolParam}（含入参说明），否则注册失败；</li>
+ *   <li>方法每个参数必须标注 {@link AgentToolParam}（含入参说明），否则注册失败；
+ *       标注 {@link AgentMemoryId} 的记忆 ID 形参除外，它由 SDK 注入，不是模型的入参；</li>
  *   <li>{@link #name()} 缺省用方法名，注册后全局唯一（重复时后注册覆盖并告警）；</li>
  *   <li>{@link #result()} 为输出说明（出参描述），与功能描述一并提供给模型，缺省不加；</li>
  *   <li>返回值序列化为字符串回填模型：String 原样、其余 JSON、void 固定“执行成功”。</li>

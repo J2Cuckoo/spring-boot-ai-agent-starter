@@ -46,6 +46,7 @@ public final class ModelRegistry {
         return ModelConfig.builder(model, provider, model)
                 .temperature(p.temperature())
                 .maxTokens(p.maxTokens())
+                .thinking(p.thinking())
                 .build();
     }
 

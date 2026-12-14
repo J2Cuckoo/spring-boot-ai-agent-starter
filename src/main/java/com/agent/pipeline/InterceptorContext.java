@@ -12,6 +12,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class InterceptorContext {
 
+    /** 本次调用的记忆 ID 在扩展属性中的键：记忆拦截器写入，工具的 {@code @AgentMemoryId} 形参由此取值。 */
+    public static final String MEMORY_ID_KEY = "memory.memoryId";
+
     private final String conversationId = UUID.randomUUID().toString();
     private final String namespace;          // provider:model
     private final ModelConfig modelConfig;

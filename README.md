@@ -208,6 +208,7 @@ agent.chat("讲故事")
 | `.system(String)` | 静态系统提示词 |
 | `.systemTemplate(String)` 配合 `.variable(k, v)` / `.variables(Map)` | 模板提示词，支持 `{var}` 占位符 |
 | `.temperature(double)`、`.maxTokens(int)` | 覆盖模型默认参数 |
+| `.thinking(boolean)` | 开启或关闭本次调用的思考模式，见 4.2 |
 | `.tool(Tool)`、`.tool(ToolSpec)` | 声明本次可用工具（追加） |
 | `.tools(String...)` | 只加载指定已注册工具（未注册名报错） |
 | `.using("provider:model")`、`.using(ModelRef)` | 切换模型 |
@@ -262,7 +263,7 @@ String d = agent.chat("翻译").using("openai:gpt-4o").write();     // 未在 mo
 
 引用格式 `provider:别名或模型真实名`，按第一个 `:` 分割，模型名里可以再带冒号（如 `llama3:8b`）。DeepSeek、Moonshot、通义等 OpenAI 兼容厂商的 `type` 写 `CUSTOM`、`OPENAI` 或厂商名都可以。
 
-### 4.2 提示词模板与温度
+### 4.2 提示词模板、温度与思考模式
 
 ```java
 String answer = agent.chat("你好")
@@ -273,6 +274,56 @@ String answer = agent.chat("你好")
         .maxTokens(2048)
         .write();
 ```
+
+**思考模式**可以开启也可以关闭。取值分三级，单次调用优先：`.thinking(true/false)` → 模型配置 → 提供商配置；都没有指定时请求里不带开关，由平台决定。
+
+```java
+String a = agent.chat("复杂推理").thinking(true).write();     // 本次调用开启
+String b = agent.chat("日常问答").thinking(false).write();    // 本次调用关闭
+```
+
+```yaml
+spring:
+  agent:
+    providers:
+      - siliconflow:
+          type: chat-completions
+          base-url: https://api.siliconflow.cn/v1
+          api-key: ${SILICONFLOW_API_KEY}
+          thinking: false            # 该提供商下所有模型默认关闭思考（含未声明的模型）
+          models:
+            - name: reasoner
+              model-name: Qwen/Qwen3-235B-A22B
+              thinking: true         # 模型级覆盖
+```
+
+提供商和模型的默认值对每一次模型交互生效，包括工作流、自主编排、门禁、记忆整理这些 SDK 内部的模型调用——它们无法逐次指定，只能靠默认值控制。
+
+各协议的开关参数：
+
+| 协议（`type`） | 开启 | 关闭 |
+| --- | --- | --- |
+| `chat-completions` | 见下方「OpenAI 兼容平台的开关参数」 | 见下方「OpenAI 兼容平台的开关参数」 |
+| `responses` | `reasoning.effort = medium` | `reasoning.effort = none` |
+| `anthropic-messages` | `thinking.type = adaptive` | `thinking.type = disabled` |
+| `gemini` | `thinkingConfig.thinkingBudget = -1` | `thinkingConfig.thinkingBudget = 0` |
+| `ollama` | `think = true` | `think = false` |
+
+**OpenAI 兼容平台的开关参数**：各平台的开关参数名不一样，用提供商配置的 `thinking-param` 选择，缺省 `enable_thinking`：
+
+| `thinking-param` | 开启 | 关闭 | 平台 |
+| --- | --- | --- | --- |
+| `enable_thinking`（缺省） | `"enable_thinking": true` | `"enable_thinking": false` | 硅基流动、通义千问（百炼）等 |
+| `chat_template_kwargs` | `"chat_template_kwargs": {"enable_thinking": true}` | `"chat_template_kwargs": {"enable_thinking": false}` | vLLM、SGLang 自托管模型 |
+| `thinking` | `"thinking": {"type": "enabled"}` | `"thinking": {"type": "disabled"}` | DeepSeek、智谱、Kimi、火山方舟 |
+| `reasoning_effort` | `"reasoning_effort": "medium"` | `"reasoning_effort": "none"` | OpenAI、OpenRouter |
+
+平台边界：
+
+- 不是所有模型都能关闭思考（如 Gemini 2.5 Pro、Gemini 3 及以后、Claude Opus 5.5、智谱 GLM-5.4）。平台拒绝开关参数时（不认识该参数、该模型不支持这个取值），SDK 去掉开关直接重发，该模型的后续请求不再带开关，调用照常成功，不打印日志。
+- Claude 开启思考时不接受采样参数，`temperature` / `top_p` / `top_k` 不再发送。
+- 思考内容不进入输出：SDK 只取正文，思考增量只用于保活（不触发首包与空闲超时）。
+- 按平台文档，DeepSeek 官方平台与 Claude 在思考模式下带 `tools` 的后续请求必须回传思考内容；SDK 不保留思考内容，这两个平台上带工具调用的多轮闭环需要关闭思考。
 
 ### 4.3 JSON 字段注解
 
@@ -370,9 +421,33 @@ String result = agent.chat("北京今天天气怎么样").write();              
 String only = agent.chat("北京天气如何").tools("weather").write();          // 指定：只加载 weather（未注册名直接报错）
 ```
 
+**记忆 ID 形参**：工具方法的形参标注 `@AgentMemoryId` 即声明“要当前记忆 ID”，不标注就不使用。SDK 执行工具时把本次调用的记忆 ID 直接注入这个形参（与记忆读写同键）；它不是模型的入参，不出现在工具参数定义里，模型不需要生成：
+
+```java
+import com.agent.contract.AgentMemoryId;
+
+@AgentTool(description = "查询当前用户的待办")
+public List<Todo> todos(@AgentMemoryId String memoryId,
+                        @AgentToolParam(description = "待办状态") String status) {
+    return todoRepository.find(memoryId, status);   // memoryId 即当前记忆 ID
+}
+```
+
+记忆 ID 默认取请求级 `sessionId`（`.memory().sessionId(...)`），未指定时为记忆命名空间；没有装配记忆时为 `null`。要指定取值（如按登录用户），继承 `MemoryInterceptor` 覆盖 `memoryId`，记忆读写与工具形参随之统一：
+
+```java
+@Component
+public class MyMemoryInterceptor extends MemoryInterceptor {
+    public MyMemoryInterceptor(MemoryStore store, MemoryConsolidator c) { super(store, c); }
+    @Override protected String memoryId(InterceptorContext ctx) {
+        return "user-" + UserHolder.currentUserId();
+    }
+}
+```
+
 规则细节：
 
-- 每个参数**必须**标注 `@AgentToolParam`（缺入参说明时注册失败，启动即报错）；
+- 每个参数**必须**标注 `@AgentToolParam`（缺入参说明时注册失败，启动即报错）；标注 `@AgentMemoryId` 的记忆 ID 形参除外，它由 SDK 注入，不需要 `@AgentToolParam`；
 - 参数名取 `@AgentToolParam.name()`，缺省用反射参数名——宿主需以 `-parameters` 编译，否则必须显式指定 `name`；
 - `@AgentTool.result`（出参说明）与功能描述一并提供给模型，用于解读返回结果；
 - 返回值回填：`String` 原样、其余 JSON 序列化、`void` 固定“执行成功”；
@@ -409,7 +484,7 @@ public class MyHumanizeInterceptor extends HumanizeInterceptor {
 }
 ```
 
-与内置功能无关的拦截直接 `implements Interceptor`，`order()` 默认 0，需要控制顺序时再覆盖。内置 Bean 可被宿主同名 `@Bean` 覆盖。
+与内置功能无关的拦截直接 `implements Interceptor`，`order()` 默认 0，需要控制顺序时再覆盖。内置 Bean 可被宿主同名 `@Bean` 覆盖。记忆拦截器还可覆盖 `memoryId` 指定记忆 ID 的取值（见 4.5 记忆 ID 形参）。
 
 ### 4.7 记忆
 
@@ -426,7 +501,7 @@ spring:
 
 - 临时记忆 3 天、短期 7 天，存 Redis；长期正文存宿主根目录 `.memory` 目录，Redis 只存索引。
 - 查询顺序：内存热缓存、临时、短期、长期，命中即止。
-- 记忆键默认按模型共享（同模型全部会话共用一条记忆线）；请求级 `.memory().sessionId("会话ID")` 可按会话隔离。
+- 记忆键默认按模型共享（同模型全部会话共用一条记忆线）；请求级 `.memory().sessionId("会话ID")` 可按会话隔离。记忆键即记忆 ID，可注入工具的记忆 ID 形参（见 4.5）。
 - 轮次达到 `consolidation.min-rounds` 时在后台把临时、短期记忆整理为长期。
 - 换存储实现 `MemoryStore` 注册为 Bean。
 
@@ -642,6 +717,8 @@ try {
 
 Builder 还支持 `.addInterceptor(...)`、`.tool(...)`、`.transport(...)`、`.resilience(...)`、`.memoryStore(...)`、`.ragStore(...)`、`.skillManager(...)`。Provider 有 `Provider.openai(key)`、`Provider.claude(key)`、`Provider.gemini(key)`、`Provider.ollama(baseUrl)` 四个快捷方法。`.registerModel(...)` 可以省略：只注册 provider 时，`provider:模型真实名` 直接引用（如 `.defaultModel("openai:gpt-4o")`），`registerModel` 只用于声明别名与模型级参数。
 
+思考模式在 Java 里同样三级可配：`Provider.builder(...).thinking(false)`（提供商默认，直接引用的模型继承）、`.thinkingParam(ThinkingParam.CHAT_TEMPLATE_KWARGS)`（Chat Completions 各平台的开关参数）、`ModelConfig.builder(...).thinking(true)`（模型级覆盖）。
+
 配置 `.skillManager(...)` 后，已注册技能自动以 `use_skill` 工具提供给模型。要同时提供 skill.md 技能，自己构造技能工具后注册为工具与拦截器：
 
 ```java
@@ -709,6 +786,8 @@ spring:
           max-retries: 0                   # 可省，默认 0，提供商级重试次数（容错层还有独立的 resilience 重试）
           temperature: 0.7                 # 可省，该提供商下所有模型的默认温度（含未声明的模型），模型级可覆盖
           max-tokens: 4096                 # 可省，该提供商下所有模型的默认最大 token（含未声明的模型），模型级可覆盖
+          thinking: false                  # 可省，该提供商下所有模型的思考模式默认值（true 开启 / false 关闭），不配则由平台决定
+          thinking-param: reasoning_effort # 可省，默认 enable_thinking；OpenAI 兼容各平台的开关参数不同：enable_thinking / chat_template_kwargs / thinking / reasoning_effort
           headers:                         # 可省，附加到每个请求的额外请求头
             X-Org: my-org                  # 示例：请求头名: 值
           models:                          # 可省；只用于声明别名与模型级参数。该平台的任意模型无需在此声明即可按真实名引用
@@ -729,6 +808,7 @@ spring:
           type: chat-completions           # 也可直接写 deepseek，效果相同（会打告警日志）
           base-url: https://api.deepseek.com   # 必填
           api-key: ${DEEPSEEK_API_KEY}     # 必填
+          thinking-param: thinking         # 可省；DeepSeek、智谱、Kimi、火山方舟的开关参数是 thinking，其余平台见 4.2
 
     # ---------- 顶层模型配置（旧结构，可选；与 provider 内嵌 models 并存，用于需要别名≠真实名的场景） ----------
     models:
@@ -738,6 +818,7 @@ spring:
         temperature: 0.5                   # 可省，默认温度，覆盖 provider 级
         max-tokens: 2048                   # 可省，默认最大 token，覆盖 provider 级
         stream: true                       # 可省，默认 true，是否以流式请求
+        thinking: true                     # 可省；模型级思考模式默认值，覆盖 provider 级
         extra:                             # 可省，厂商特定参数透传
           top_p: 0.9                        # 示例：原样透传给厂商的参数
         memory:
@@ -826,12 +907,15 @@ spring:
 | `providers.<name>.api-key` | 空 | OLLAMA 可省 |
 | `providers.<name>.timeout` | 120s | 单次请求超时 |
 | `providers.<name>.max-retries` | 0 | 提供商级重试 |
+| `providers.<name>.thinking` | 空 | 思考模式默认值（true 开启 / false 关闭），其下模型继承；空则由平台决定 |
+| `providers.<name>.thinking-param` | enable_thinking | OpenAI 兼容平台的开关参数：enable_thinking / chat_template_kwargs / thinking / reasoning_effort |
 | `providers.<name>.headers` | 空 | 额外请求头 |
 | `providers[].<name>.models[]` | 空 | 可省；声明别名与模型级参数，继承 provider 级默认。未声明的模型同样可按真实名直接引用 |
 | `models.<别名>.model-name` | 无，必填 | 厂商真实名 |
 | `models.<别名>.temperature` | 空 | 默认温度 |
 | `models.<别名>.max-tokens` | 空 | 最大 token |
 | `models.<别名>.stream` | true | 默认流式请求 |
+| `models.<别名>.thinking` | 空 | 模型级思考模式，覆盖 provider 级 |
 | `models.<别名>.extra` | 空 | 厂商参数透传 |
 | `models.<别名>.memory.database` | 空 | 覆盖全局记忆库 |
 | `memory.enabled` | true | 记忆开关 |
@@ -866,7 +950,9 @@ spring:
 - 不指定格式时永远默认普通文本：只有显式指定（`write(Class)` / `output(Class)`）才输出 JSON，显式指定流式或写文件才得到对应形态；写文件写入的是结果文本本身。SDK 内部的模型调用与喂给模型的数据同样默认普通文本。
 - 模型免注册：provider 配置了端点与 key，其下任意模型都可直接按真实名引用；模型是否存在由平台判定，不存在时调用报 `MODEL_NOT_FOUND`。
 - 技能加载与使用分离：启动时全部加载；模型交互中由模型按语义调用使用，使用的那一刻打印 `使用技能：X`，不用不打印。
-- 模型能力由平台判定，SDK 不维护能力清单也不需要配置：平台回报模型不存在时调用报 `MODEL_NOT_FOUND`；平台回报模型不支持工具调用 / JSON 输出模式时，按模型记住并直接改为不带该项能力请求，调用照常成功，不打印日志。
+- 模型能力由平台判定，SDK 不维护能力清单也不需要配置：平台回报模型不存在时调用报 `MODEL_NOT_FOUND`；平台回报模型不支持工具调用 / JSON 输出模式、或拒绝思考模式开关时，按模型记住并直接改为不带该项能力请求，调用照常成功，不打印日志。
+- 思考模式三级取值：单次调用 `.thinking(...)` > 模型 > 提供商；都不指定时请求里不带开关。OpenAI 兼容平台的开关参数按提供商的 `thinking-param` 选择。
+- 工具的记忆 ID 形参（`@AgentMemoryId`）由 SDK 注入，与记忆读写同键；记忆 ID 在 `MemoryInterceptor.memoryId` 中确定，可覆盖指定取值。
 - 执行流程全局统一（见 2.3）：用户输入 → 意图解析 → 匹配/加载 Skill → Skill 初始化 → 提示词模板 → 模板 + 上下文 → 最终 Prompt → 调用大模型 → 输出；`chat` 单次调用由拦截器链隐式完成，AgentGraph 用 `autopilot` 意图节点自动编排执行。
 - 线程模型全局统一：网络 IO 全程在 Netty EventLoop（纯非阻塞，SSE 帧零拷贝切分、背压由 request(n) 驱动）；协议 JSON 解析与事件组装、记忆 Redis 读写、RAG 检索、工具执行、模型阻塞等待全部在 SDK 专属 `SdkSchedulers` IO 线程池（与宿主线程池完全隔离，不使用虚拟线程）。三层互不占用：网络线程不会被业务解析占满，业务也不阻塞在网络上。可用系统属性 `agent.io.threads`、`agent.io.queue` 调整。
 - 扩展点：Provider 走 `ProtocolAdapter`，拦截器走 `Interceptor` 或继承内置拦截器，存储走 `MemoryStore`、`RagStore`，向量化走 `EmbeddingModel`，技能走 `Skill`，工具走 `@AgentTool` 注解（`Tool` 接口保留兼容）。

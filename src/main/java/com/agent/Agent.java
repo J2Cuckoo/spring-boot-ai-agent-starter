@@ -137,7 +137,7 @@ public final class Agent implements AutoCloseable {
             if (toolSpecs.containsKey(tool.name())) {
                 log.warn("工具重复注册，后者覆盖: {}", tool.name());
             }
-            toolExecutor.register(tool.name(), call -> tool.execute(call.arguments()));
+            toolExecutor.register(tool);
             toolSpecs.put(tool.name(), tool.spec());
         }
     }

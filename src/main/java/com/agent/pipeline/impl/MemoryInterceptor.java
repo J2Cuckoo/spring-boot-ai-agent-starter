@@ -20,7 +20,7 @@ import java.util.List;
  * 记忆功能拦截器：请求前按 内存热记忆→临时→短期→长期 顺序装配记忆上下文；
  * 响应后把用户输入与回答写入临时记忆，轮次达标时后台触发整合浓缩。
  * <p>需要定制记忆读写逻辑时，继承本类并覆盖 {@link #loadMemory} / {@link #saveMemory}，
- * 装配与触发时机保持不变。</p>
+ * 装配与触发时机保持不变；覆盖 {@link #memoryId} 可指定记忆 ID 的取值。</p>
  */
 public class MemoryInterceptor implements Interceptor {
 
@@ -44,22 +44,21 @@ public class MemoryInterceptor implements Interceptor {
 
     @Override
     public Mono<ChatRequest> before(ChatRequest in, InterceptorContext ctx) {
-        return Mono.fromCallable(() -> injectMemory(in, ctx))
-                .subscribeOn(com.agent.util.SdkSchedulers.io());
+        return Mono.fromCallable(() -> {
+            // 记忆 ID 与记忆读写同键，先写入上下文供工具的 memoryId 形参取值；单次调用关闭记忆时同样提供
+            ctx.attr(InterceptorContext.MEMORY_ID_KEY, memoryId(ctx));
+            return injectMemory(in, ctx);
+        }).subscribeOn(com.agent.util.SdkSchedulers.io());
     }
 
     private ChatRequest injectMemory(ChatRequest in, InterceptorContext ctx) {
         // 请求级选项：conversation.memory().enabled(false)/tier(...)/namespace(...)/sessionId(...)
-        com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
-        if (options == null) {
-            options = com.agent.memory.MemoryOptions.DEFAULT;
-        }
+        com.agent.memory.MemoryOptions options = options(ctx);
         if (Boolean.FALSE.equals(options.enabled())) {
             return in;   // 单次调用关闭记忆
         }
-        String ns = options.namespace() != null && !options.namespace().isBlank()
-                ? options.namespace() : ctx.namespace();
-        String conv = memoryScope(options, ns);
+        String ns = namespace(options, ctx);
+        String conv = memoryId(ctx);
         StringBuilder memory = new StringBuilder();
         // 查询顺序：热内存 → 临时 → 短期 → 长期，命中即止；tier 选项限定单层
         MemoryTier[] tiers = options.tier() != null
@@ -112,16 +111,12 @@ public class MemoryInterceptor implements Interceptor {
     private void persist(InterceptorContext ctx, String content) {
         Mono.fromRunnable(() -> {
             try {
-                com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
-                if (options == null) {
-                    options = com.agent.memory.MemoryOptions.DEFAULT;
-                }
+                com.agent.memory.MemoryOptions options = options(ctx);
                 if (Boolean.FALSE.equals(options.enabled())) {
                     return;   // 单次调用关闭记忆：不写入
                 }
-                String ns = options.namespace() != null && !options.namespace().isBlank()
-                        ? options.namespace() : ctx.namespace();
-                String conv = memoryScope(options, ns);
+                String ns = namespace(options, ctx);
+                String conv = memoryId(ctx);
                 String userPrompt = lastUserPrompt(ctx);
                 saveMemory(ns, conv, "Q: " + userPrompt + "\nA: " + content);
                 if (store instanceof DefaultMemoryStore dms) {
@@ -136,10 +131,25 @@ public class MemoryInterceptor implements Interceptor {
         }).subscribeOn(com.agent.util.SdkSchedulers.io()).subscribe();
     }
 
-    /** 记忆读取范围：sessionId 隔离会话；缺省模型级共享（读写同键，避免只写不读）。 */
-    private static String memoryScope(com.agent.memory.MemoryOptions options, String namespace) {
-        return options.sessionId() != null && !options.sessionId().isBlank()
-                ? options.sessionId().trim() : namespace;
+    private static com.agent.memory.MemoryOptions options(InterceptorContext ctx) {
+        com.agent.memory.MemoryOptions options = ctx.attr(OPTIONS_KEY);
+        return options == null ? com.agent.memory.MemoryOptions.DEFAULT : options;
+    }
+
+    private static String namespace(com.agent.memory.MemoryOptions options, InterceptorContext ctx) {
+        return options.namespace() != null && !options.namespace().isBlank()
+                ? options.namespace() : ctx.namespace();
+    }
+
+    /**
+     * 记忆 ID：记忆读写的键，同时注入工具的 {@code @AgentMemoryId} 形参。
+     * 缺省取请求级 sessionId，未指定时为命名空间（即模型级共享）；可覆盖以指定取值（如按登录用户）。
+     */
+    protected String memoryId(InterceptorContext ctx) {
+        com.agent.memory.MemoryOptions options = options(ctx);
+        String sessionId = options.sessionId();
+        return sessionId != null && !sessionId.isBlank()
+                ? sessionId.trim() : namespace(options, ctx);
     }
 
     private static String labelOf(MemoryTier tier, String[] defaultLabels) {

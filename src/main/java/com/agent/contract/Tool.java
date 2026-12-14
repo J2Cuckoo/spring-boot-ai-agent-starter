@@ -25,6 +25,11 @@ public interface Tool {
     /** 执行逻辑：入参为模型返回的参数，返回结果字符串回填给模型。 */
     String execute(Map<String, Object> arguments);
 
+    /** 带记忆 ID 执行：注解工具的 {@link AgentMemoryId} 形参由此注入；其余工具与 {@link #execute(Map)} 相同。 */
+    default String execute(Map<String, Object> arguments, String memoryId) {
+        return execute(arguments);
+    }
+
     /** 转工具定义，供 {@code conversation.tool(...)} 声明。 */
     default ToolSpec spec() {
         return ToolSpec.of(name(), description(), parameters());

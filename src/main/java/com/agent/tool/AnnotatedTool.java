@@ -1,5 +1,6 @@
 package com.agent.tool;
 
+import com.agent.contract.AgentMemoryId;
 import com.agent.contract.AgentTool;
 import com.agent.contract.AgentToolParam;
 import com.agent.contract.Tool;
@@ -16,7 +17,8 @@ import java.util.Map;
 /**
  * 注解工具：把带 {@link AgentTool} 的方法适配为 {@link Tool}。
  * 注册期完成校验（描述必填、每个参数必须有 {@link AgentToolParam}、参数名可解析），
- * 执行期完成参数转换与结果序列化。
+ * 执行期完成参数转换与结果序列化。标注 {@link AgentMemoryId} 的形参是记忆 ID，
+ * 由 SDK 注入，不是模型生成的入参。
  */
 public final class AnnotatedTool implements Tool {
 
@@ -55,10 +57,18 @@ public final class AnnotatedTool implements Tool {
         String name = meta.name() == null || meta.name().isBlank() ? method.getName() : meta.name().trim();
 
         Parameter[] params = method.getParameters();
+        // 形参名与形参一一对应；记忆 ID 形参（@AgentMemoryId）对应 null，执行时取 SDK 注入的值
         List<String> names = new ArrayList<>(params.length);
         List<Boolean> required = new ArrayList<>(params.length);
-        List<Map<String, Object>> defs = new ArrayList<>(params.length);
+        Map<String, Object> properties = new LinkedHashMap<>();
+        List<String> mandatory = new ArrayList<>();
         for (Parameter p : params) {
+            if (p.getAnnotation(AgentMemoryId.class) != null) {
+                // 记忆 ID 形参不是模型生成的入参：不进入参数定义，也不要求 @AgentToolParam
+                names.add(null);
+                required.add(Boolean.FALSE);
+                continue;
+            }
             AgentToolParam pa = p.getAnnotation(AgentToolParam.class);
             if (pa == null) {
                 throw new IllegalArgumentException("工具 " + name + " 的参数 " + p.getName()
@@ -71,16 +81,9 @@ public final class AnnotatedTool implements Tool {
             }
             names.add(pn);
             required.add(Boolean.valueOf(pa.required()));
-            defs.add(paramDef(pa, p.getType()));
-        }
-        Map<String, Object> properties = new LinkedHashMap<>();
-        for (int i = 0; i < names.size(); i++) {
-            properties.put(names.get(i), defs.get(i));
-        }
-        List<String> mandatory = new ArrayList<>();
-        for (int i = 0; i < names.size(); i++) {
-            if (Boolean.TRUE.equals(required.get(i))) {
-                mandatory.add(names.get(i));
+            properties.put(pn, paramDef(pa, p.getType()));
+            if (pa.required()) {
+                mandatory.add(pn);
             }
         }
         Map<String, Object> schema = new LinkedHashMap<>();
@@ -146,13 +149,19 @@ public final class AnnotatedTool implements Tool {
         return parameters;
     }
 
-    /** 反射执行：参数按名称取值并转换类型，结果序列化为字符串回填模型。 */
     @Override
     public String execute(Map<String, Object> arguments) {
+        return execute(arguments, null);
+    }
+
+    /** 反射执行：普通形参按名称取值并转换类型，记忆 ID 形参取 SDK 注入的值，结果序列化为字符串回填模型。 */
+    @Override
+    public String execute(Map<String, Object> arguments, String memoryId) {
         Parameter[] params = method.getParameters();
         Object[] argv = new Object[params.length];
         for (int i = 0; i < params.length; i++) {
-            Object raw = arguments == null ? null : arguments.get(paramNames.get(i));
+            String name = paramNames.get(i);
+            Object raw = name == null ? memoryId : arguments == null ? null : arguments.get(name);
             argv[i] = convert(raw, params[i].getType());
         }
         try {

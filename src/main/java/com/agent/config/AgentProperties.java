@@ -23,6 +23,7 @@ import java.util.Map;
  *           base-url: https://api.deepseek.com/v1
  *           api-key: ${DEEPSEEK_API_KEY}
  *           max-tokens: 4096                # provider 级默认，模型可覆盖
+ *           thinking: false                 # provider 级思考模式默认值（true 开启 / false 关闭），模型可覆盖
  *           models:
  *             - deepseek-chat               # 字符串形式：别名等于厂商真实模型名
  *       - openai:
@@ -647,6 +648,8 @@ public class AgentProperties {
         private Double temperature;
         private Integer maxTokens;
         private Boolean stream = Boolean.TRUE;
+        /** 思考模式默认值：true 开启 / false 关闭；未配置时由平台决定。 */
+        private Boolean thinking;
         private Map<String, Object> extra = new LinkedHashMap<>();
         private final MemoryOverride memory = new MemoryOverride();
 
@@ -688,6 +691,14 @@ public class AgentProperties {
 
         public void setStream(Boolean stream) {
             this.stream = stream;
+        }
+
+        public Boolean getThinking() {
+            return thinking;
+        }
+
+        public void setThinking(Boolean thinking) {
+            this.thinking = thinking;
         }
 
         public Map<String, Object> getExtra() {

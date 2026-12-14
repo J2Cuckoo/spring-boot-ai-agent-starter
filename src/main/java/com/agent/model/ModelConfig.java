@@ -14,6 +14,7 @@ public final class ModelConfig {
     private final Double temperature;
     private final Integer maxTokens;
     private final Boolean stream;
+    private final Boolean thinking;            // 思考模式默认值：true 开启 / false 关闭 / null 由平台决定
     private final Map<String, Object> extra;
     private final Integer memoryDatabase;   // 覆盖全局 memory.database
 
@@ -24,6 +25,7 @@ public final class ModelConfig {
         this.temperature = b.temperature;
         this.maxTokens = b.maxTokens;
         this.stream = b.stream;
+        this.thinking = b.thinking;
         this.extra = b.extra == null ? Map.of() : Map.copyOf(b.extra);
         this.memoryDatabase = b.memoryDatabase;
     }
@@ -60,6 +62,11 @@ public final class ModelConfig {
         return stream;
     }
 
+    /** 思考模式默认值：true 开启 / false 关闭 / null 由平台决定。 */
+    public Boolean thinking() {
+        return thinking;
+    }
+
     public Map<String, Object> extra() {
         return extra;
     }
@@ -80,6 +87,7 @@ public final class ModelConfig {
         private Double temperature;
         private Integer maxTokens;
         private Boolean stream;
+        private Boolean thinking;
         private Map<String, Object> extra;
         private Integer memoryDatabase;
 
@@ -116,6 +124,12 @@ public final class ModelConfig {
 
         public Builder stream(boolean stream) {
             this.stream = Boolean.valueOf(stream);
+            return this;
+        }
+
+        /** 模型级思考模式默认值，覆盖 provider 级；单次调用可用 {@code conversation.thinking(...)} 覆盖。 */
+        public Builder thinking(Boolean thinking) {
+            this.thinking = thinking;
             return this;
         }
 

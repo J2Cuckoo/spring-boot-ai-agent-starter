@@ -114,6 +114,17 @@ public final class ClaudeAdapter implements ProtocolAdapter {
         }
         model.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
         request.extra().forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
+        // 思考模式开关：单次调用优先，其次模型、provider 的默认值；都没有时不带开关
+        Boolean thinking = request.thinking() != null ? request.thinking() : model.thinking();
+        if (thinking != null) {
+            body.putObject("thinking").put("type", thinking ? "adaptive" : "disabled");
+            if (thinking) {
+                // 平台限制：思考开启时不接受采样参数
+                body.remove("temperature");
+                body.remove("top_p");
+                body.remove("top_k");
+            }
+        }
 
         HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(OpenAIAdapter.join(provider.baseUrl(), "/messages"))

@@ -51,6 +51,38 @@ class AgentAutoConfigurationTest {
     }
 
     @Test
+    void thinkingModeDefaultsFlowFromProviderToModels() {
+        // 思考模式默认值：provider 级 → 模型级覆盖；未声明的模型同样继承 provider 级
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.providers[0].qwen.base-url=http://localhost:18080",
+                        "spring.agent.providers[0].qwen.thinking=false",
+                        "spring.agent.providers[0].qwen.models[0]=qwen3",
+                        "spring.agent.providers[0].qwen.models[1].name=reasoner",
+                        "spring.agent.providers[0].qwen.models[1].model-name=qwen3-max",
+                        "spring.agent.providers[0].qwen.models[1].thinking=true",
+                        "spring.agent.providers[0].qwen.models[2].name=odd",
+                        "spring.agent.providers[0].qwen.models[2].model-name=qwen3-odd",
+                        "spring.agent.providers[0].qwen.models[2].thinking=maybe",
+                        "spring.agent.models.legacy.provider=qwen",
+                        "spring.agent.models.legacy.model-name=qwen3-legacy",
+                        "spring.agent.models.legacy.thinking=true")
+                .run(ctx -> {
+                    ModelRegistry registry = ctx.getBean(ModelRegistry.class);
+                    assertThat(registry.resolve("qwen:qwen3").thinking()).isFalse();
+                    assertThat(registry.resolve("qwen:qwen3-unlisted").thinking()).isFalse();
+                    assertThat(registry.resolve("qwen:reasoner").thinking()).isTrue();
+                    // 只认 true / false：其余写法按未配置处理，回落 provider 级默认
+                    assertThat(registry.resolve("qwen:odd").thinking()).isFalse();
+                    assertThat(registry.resolve("qwen:legacy").thinking()).isTrue();
+                    // 未配置思考模式的提供商：由平台决定
+                    registry.registerProvider(com.agent.model.Provider.openai("k"));
+                    assertThat(registry.resolve("openai:gpt-x").thinking()).isNull();
+                });
+    }
+
+    @Test
     void humanGateOffByDefault() {
         runner.run(ctx -> assertThat(ctx).doesNotHaveBean(com.agent.pipeline.impl.HumanizeInterceptor.class));
     }

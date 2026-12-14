@@ -101,6 +101,16 @@ public final class OpenAIAdapter implements com.agent.protocol.ProtocolAdapter {
         Map<String, Object> extra = new LinkedHashMap<>(model.extra());
         extra.putAll(request.extra());
         extra.forEach((k, v) -> body.set(k, JacksonConfig.mapper().valueToTree(v)));
+        // 思考模式开关：各兼容平台的参数形态不同，按 provider 配置选择；单次调用优先于模型 / provider 的默认值
+        Boolean thinking = request.thinking() != null ? request.thinking() : model.thinking();
+        if (thinking != null) {
+            switch (provider.thinkingParam()) {
+                case ENABLE_THINKING -> body.put("enable_thinking", thinking);
+                case CHAT_TEMPLATE_KWARGS -> body.putObject("chat_template_kwargs").put("enable_thinking", thinking);
+                case THINKING -> body.putObject("thinking").put("type", thinking ? "enabled" : "disabled");
+                case REASONING_EFFORT -> body.put("reasoning_effort", thinking ? "medium" : "none");
+            }
+        }
 
         HttpRequestSpec.Builder spec = HttpRequestSpec.builder()
                 .uri(join(provider.baseUrl(), "/chat/completions"))

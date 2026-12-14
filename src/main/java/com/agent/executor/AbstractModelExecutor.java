@@ -62,7 +62,7 @@ public abstract class AbstractModelExecutor {
         // 唯一例外：平台首次回报该模型不支持工具调用时，用去掉工具的原始请求重新走一遍前置拦截
         //（技能清单这类依赖工具的注入不再发生），仅此一次
         Flux<ChatEvent> run = pipeline.before(request, ctx)
-                .flatMapMany(prepared -> withToolLoop(provider, model, prepared, stream, 0, overrides,
+                .flatMapMany(prepared -> withToolLoop(provider, model, prepared, stream, 0, overrides, ctx,
                         () -> pipeline.before(limitations.apply(model.ref(), request), ctx)));
         return pipeline.after(run, ctx);
     }
@@ -71,7 +71,7 @@ public abstract class AbstractModelExecutor {
      * @param rebuild 该模型不支持工具调用时的请求重建：产出去掉工具后的请求（首轮从原始请求重新走前置拦截）
      */
     private Flux<ChatEvent> withToolLoop(Provider p, ModelConfig m, ChatRequest req, boolean stream, int depth,
-                                         TimeoutOverrides overrides,
+                                         TimeoutOverrides overrides, InterceptorContext ctx,
                                          java.util.function.Supplier<Mono<ChatRequest>> rebuild) {
         ChatRequest effective = limitations.apply(m.ref(), req);
         if (depth >= MAX_TOOL_DEPTH) {
@@ -95,9 +95,9 @@ public abstract class AbstractModelExecutor {
                 if (pending.isEmpty()) {
                     return Flux.empty();
                 }
-                return Mono.fromCallable(() -> appendToolResults(effective, pending, depth))
+                return Mono.fromCallable(() -> appendToolResults(effective, pending, depth, ctx))
                         .subscribeOn(com.agent.util.SdkSchedulers.io())
-                        .flatMapMany(next -> withToolLoop(p, m, next, stream, depth + 1, overrides,
+                        .flatMapMany(next -> withToolLoop(p, m, next, stream, depth + 1, overrides, ctx,
                                 () -> Mono.just(limitations.apply(m.ref(), next))));
             }));
         });
@@ -114,7 +114,10 @@ public abstract class AbstractModelExecutor {
                                 "模型不存在: " + m.ref() + "（平台返回：" + e.getMessage() + "）", false, e));
     }
 
-    private ChatRequest appendToolResults(ChatRequest req, List<ToolCall> calls, int depth) {
+    private ChatRequest appendToolResults(ChatRequest req, List<ToolCall> calls, int depth,
+                                          InterceptorContext ctx) {
+        // 记忆 ID 由记忆拦截器写入上下文，注入工具的 memoryId 形参；没有记忆拦截器时为 null
+        String memoryId = ctx == null ? null : ctx.attr(InterceptorContext.MEMORY_ID_KEY);
         // 归一化所有平台可能缺失的 id / 空 name，保证 assistant.tool_calls 与 tool.tool_call_id 严格成对非空
         List<ToolCall> normalized = new java.util.ArrayList<>(calls.size());
         for (int i = 0; i < calls.size(); i++) {
@@ -135,7 +138,7 @@ public abstract class AbstractModelExecutor {
             } else {
                 List<String> errors = ToolSchemaValidator.validate(call.arguments(), spec);
                 result = errors.isEmpty()
-                        ? tools.execute(call)
+                        ? tools.execute(call, memoryId)
                         : "参数校验失败: " + errors;
             }
             b.addMessage(Message.tool(call.id(), result));
@@ -167,11 +170,14 @@ public abstract class AbstractModelExecutor {
                     : http.execute(spec)
                         .publishOn(com.agent.util.SdkSchedulers.io())
                         .flatMapMany(adapter::parseResponse);
-            // 平台回报「该模型不支持工具调用 / JSON 输出模式」：按模型记住，立即去掉该项能力重发这一次请求。
-            // 发生在任何工具执行之前，不产生副作用；其余错误照常上抛
+            // 平台回报「该模型不支持工具调用 / JSON 输出模式」或拒绝思考模式开关：按模型记住，
+            // 立即去掉该项能力重发这一次请求。发生在任何工具执行之前，不产生副作用；其余错误照常上抛
             return ensureDone(events).onErrorResume(e -> switch (limitations.record(m.ref(), e)) {
                 case TOOLS -> rebuild.get().flatMapMany(clean -> callRemote(p, m, clean, stream, overrides, rebuild));
-                case JSON_MODE -> callRemote(p, m, limitations.apply(m.ref(), req), stream, overrides, rebuild);
+                // 只重发一次：去掉开关后的请求再被拒即原样上抛，不循环
+                case JSON_MODE, THINKING -> limitations.apply(m.ref(), req) == req
+                        ? Flux.<ChatEvent>error(e)
+                        : callRemote(p, m, limitations.apply(m.ref(), req), stream, overrides, rebuild);
                 case NONE -> Flux.<ChatEvent>error(e);
             });
         });

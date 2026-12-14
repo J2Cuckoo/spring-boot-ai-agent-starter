@@ -90,6 +90,11 @@ public final class GeminiAdapter implements ProtocolAdapter {
         if (maxTokens != null) {
             gen.put("maxOutputTokens", maxTokens);
         }
+        // 思考模式开关：thinkingBudget 0 关闭、-1 动态开启；单次调用优先，其次模型、provider 的默认值
+        Boolean thinking = request.thinking() != null ? request.thinking() : model.thinking();
+        if (thinking != null) {
+            gen.putObject("thinkingConfig").put("thinkingBudget", thinking ? -1 : 0);
+        }
         if ("json".equals(request.responseFormat())) {
             gen.put("responseMimeType", "application/json");
         }

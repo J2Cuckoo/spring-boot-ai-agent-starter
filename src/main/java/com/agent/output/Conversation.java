@@ -34,6 +34,7 @@ public final class Conversation {
     private final Map<String, Object> variables = new LinkedHashMap<>();
     private Double temperature;
     private Integer maxTokens;
+    private Boolean thinking;
     private String using;
     private Duration requestTimeout;
     private Duration firstTokenTimeout;
@@ -96,6 +97,13 @@ public final class Conversation {
     public Conversation maxTokens(int n) {
         requireActive();
         this.maxTokens = Integer.valueOf(n);
+        return this;
+    }
+
+    /** 开启或关闭本次调用的思考模式；不指定时沿用模型配置，模型也未配置则由平台决定。 */
+    public Conversation thinking(boolean enabled) {
+        requireActive();
+        this.thinking = enabled;
         return this;
     }
 
@@ -367,6 +375,9 @@ public final class Conversation {
         }
         if (maxTokens != null) {
             b.maxTokens(maxTokens);
+        }
+        if (thinking != null) {
+            b.thinking(thinking);
         }
         if (explicitTools) {
             if (!tools.isEmpty()) {
