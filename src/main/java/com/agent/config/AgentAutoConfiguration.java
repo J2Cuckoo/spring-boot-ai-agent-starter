@@ -300,24 +300,32 @@ public class AgentAutoConfiguration {
     }
 
     /**
-     * 合成默认模型引用：default-provider 与 default-model 分离配置时拼接；
-     * 只配 default-model 时按旧版 provider:别名 合并写法原样使用。
+     * 合成默认模型引用：default-model 显式配置时按分离配置（或旧版 provider:别名 合并写法）解析；
+     * 缺省时回落——开启 turn 的 provider 四档齐全，以 fable 档为默认模型（default-provider
+     * 指向它，或未配 default-provider 而全局只有一个 turn 的 provider）。
      */
-    static String effectiveDefaultRef(AgentProperties props) {
+    static String effectiveDefaultRef(AgentProperties props, ModelRegistry registry) {
         String provider = props.getDefaultProvider();
         String model = props.getDefaultModel();
-        if (provider == null || provider.isBlank()) {
-            return model;
+        if (model != null && !model.isBlank()) {
+            if (provider == null || provider.isBlank()) {
+                return model;   // 旧式 provider:别名 合并写法
+            }
+            if (model.indexOf(':') >= 0) {
+                throw new IllegalStateException("default-provider 与 default-model 已分离配置，"
+                        + "default-model 不应再带 provider 前缀: " + model);
+            }
+            return provider + ":" + model;
         }
-        if (model == null || model.isBlank()) {
+        String turned = registry.tieredProvider().orElse(null);
+        if (provider != null && !provider.isBlank()) {
+            if (provider.equals(turned)) {
+                return registry.resolveTier(com.agent.model.ModelTier.FABLE).ref();
+            }
             throw new IllegalStateException("已配置 spring.agent.default-provider=" + provider
-                    + "，但缺少 spring.agent.default-model");
+                    + "，但缺少 spring.agent.default-model（或在该 provider 开启 turn: true，默认用 fable 档）");
         }
-        if (model.indexOf(':') >= 0) {
-            throw new IllegalStateException("default-provider 与 default-model 已分离配置，"
-                    + "default-model 不应再带 provider 前缀: " + model);
-        }
-        return provider + ":" + model;
+        return turned != null ? registry.resolveTier(com.agent.model.ModelTier.FABLE).ref() : null;
     }
 
     /** 只认 true / false（大小写不敏感）；其余写法按未配置处理。 */
@@ -627,7 +635,7 @@ public class AgentAutoConfiguration {
                        AnnotatedToolRegistry annotatedTools,
                        AgentHolder holder) {
         Agent.Builder builder = Agent.builder()
-                .defaultModel(effectiveDefaultRef(props))
+                .defaultModel(effectiveDefaultRef(props, modelRegistry))
                 .modelRegistry(modelRegistry)
                 .httpClient(nettyHttpClient)
                 .resilienceManager(resilience)

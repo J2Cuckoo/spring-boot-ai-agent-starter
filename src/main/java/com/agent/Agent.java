@@ -209,7 +209,8 @@ public final class Agent implements AutoCloseable {
         String ref = c.using() != null ? c.using() : config.defaultModel();
         if (ref == null || ref.isBlank()) {
             throw new IllegalStateException("未指定模型：请配置 spring.agent.default-provider 与 "
-                    + "spring.agent.default-model（或旧版 default-model: provider:别名），或使用 .using(...)");
+                    + "spring.agent.default-model（或旧版 default-model: provider:别名），或使用 .using(...)"
+                    + "；任一 provider 开启 turn: true 时可省略 default-model（默认用 fable 档）");
         }
         return config.registry().resolve(ref);
     }

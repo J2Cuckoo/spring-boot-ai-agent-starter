@@ -165,23 +165,29 @@ class AgentAutoConfigurationTest {
 
     // ------------------------------------------------------------ 档位（turn）
 
+    /** siliconflow 开启 turn 并齐全声明四档的基础属性。 */
+    private static String[] tierProps() {
+        return new String[]{
+                "spring.agent.providers[0].siliconflow.base-url=https://api.siliconflow.cn/v1",
+                "spring.agent.providers[0].siliconflow.api-key=test-key",
+                "spring.agent.providers[0].siliconflow.turn=true",
+                "spring.agent.providers[0].siliconflow.thinking=false",
+                "spring.agent.providers[0].siliconflow.models[0].type=fable",
+                "spring.agent.providers[0].siliconflow.models[0].model-name=zai-org/GLM-5.3",
+                "spring.agent.providers[0].siliconflow.models[1].type=opus",
+                "spring.agent.providers[0].siliconflow.models[1].model-name=deepseek-ai/DeepSeek-V4",
+                "spring.agent.providers[0].siliconflow.models[2].type=sonnet",
+                "spring.agent.providers[0].siliconflow.models[2].model-name=Qwen/Qwen3-72B",
+                "spring.agent.providers[0].siliconflow.models[3].type=haiku",
+                "spring.agent.providers[0].siliconflow.models[3].model-name=THUDM/GLM-Z1-9B-0414"};
+    }
+
     private final ApplicationContextRunner tierRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+            .withPropertyValues(tierProps())
             .withPropertyValues(
                     "spring.agent.default-provider=siliconflow",
-                    "spring.agent.default-model=haiku",
-                    "spring.agent.providers[0].siliconflow.base-url=https://api.siliconflow.cn/v1",
-                    "spring.agent.providers[0].siliconflow.api-key=test-key",
-                    "spring.agent.providers[0].siliconflow.turn=true",
-                    "spring.agent.providers[0].siliconflow.thinking=false",
-                    "spring.agent.providers[0].siliconflow.models[0].type=fable",
-                    "spring.agent.providers[0].siliconflow.models[0].model-name=zai-org/GLM-5.3",
-                    "spring.agent.providers[0].siliconflow.models[1].type=opus",
-                    "spring.agent.providers[0].siliconflow.models[1].model-name=deepseek-ai/DeepSeek-V4",
-                    "spring.agent.providers[0].siliconflow.models[2].type=sonnet",
-                    "spring.agent.providers[0].siliconflow.models[2].model-name=Qwen/Qwen3-72B",
-                    "spring.agent.providers[0].siliconflow.models[3].type=haiku",
-                    "spring.agent.providers[0].siliconflow.models[3].model-name=THUDM/GLM-Z1-9B-0414");
+                    "spring.agent.default-model=haiku");
 
     @Test
     void tierModelsBindAndRoute() {
@@ -196,13 +202,56 @@ class AgentAutoConfigurationTest {
             assertThat(registry.resolve("siliconflow:fable").modelName()).isEqualTo("zai-org/GLM-5.3");
             assertThat(registry.resolve("siliconflow:fable").thinking()).isFalse();
 
-            // 默认模型走分离配置；档位路由与显式档位
+            // 显式 default-model 优先于 turn 回落；档位路由与显式档位
             assertThat(agent.resolvedRef(agent.chat("hi"))).isEqualTo("siliconflow:haiku");
             assertThat(agent.resolvedRef(agent.chat("hi", com.agent.model.ModelTier.OPUS)))
                     .isEqualTo("siliconflow:opus");
             assertThat(agent.resolvedRef(agent.chat("hi").using(com.agent.model.ModelTier.SONNET)))
                     .isEqualTo("siliconflow:sonnet");
         });
+    }
+
+    @Test
+    void defaultModelOmittedUnderTurnFallsBackToFable() {
+        // 只写 default-provider（开启 turn），省略 default-model：默认取 fable 档
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(tierProps())
+                .withPropertyValues("spring.agent.default-provider=siliconflow")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx.getBean(Agent.class).resolvedRef(
+                            ctx.getBean(Agent.class).chat("hi"))).isEqualTo("siliconflow:fable");
+                });
+    }
+
+    @Test
+    void turnAloneWithoutDefaultKeysFallsBackToFable() {
+        // 最小配置：只有开启 turn 的 provider，不写 default-provider / default-model
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(tierProps())
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx.getBean(Agent.class).resolvedRef(
+                            ctx.getBean(Agent.class).chat("hi"))).isEqualTo("siliconflow:fable");
+                });
+    }
+
+    @Test
+    void defaultProviderNotTurnedWithoutDefaultModelStillFails() {
+        // default-provider 指向未开启 turn 的 provider 且缺 default-model：仍报错（不静默改道其他 turn 的 provider）
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(tierProps())
+                .withPropertyValues(
+                        "spring.agent.default-provider=openai",
+                        "spring.agent.providers[1].openai.base-url=http://localhost:18080")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .hasMessageContaining("缺少 spring.agent.default-model");
+                });
     }
 
     @Test

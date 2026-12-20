@@ -289,6 +289,7 @@ String e = agent.chat("改写").using(ModelTier.SONNET).write();    // 档位模
 模型档位是跨厂商统一的能力分层：`fable`（旗舰）/ `opus`（强）/ `sonnet`（均衡）/ `haiku`（轻量）。在任一 provider 上配 `turn: true` 并在其 `models` 下用 `type: <档位>` 声明模型后：
 
 - 启动即校验：开启 `turn` 的 provider 至多一个，且四档必须齐全、不重复，缺失直接启动报错（错误信息点名缺失档位）；`turn` 默认 false、可以不写，不开启时 `type` 声明的模型只是普通别名模型。
+- `default-model` 可省略：`default-provider` 开启 turn 时默认取 fable 档（连 `default-provider` 都不写、只存在唯一 turn 的 provider 时同样成立）；显式配置 `default-model`（如 `haiku`）始终优先。
 - SDK 内部自动路由走档位：记忆整合用 `haiku`、真人门禁（未配 `gate.model` 时）用 `sonnet`；未开启 turn 时这些内部调用回落默认模型。
 - 调用侧显式指定：`agent.chat(prompt, ModelTier.OPUS)`（未开启 turn 时回落默认模型）或 `conversation.using(ModelTier.OPUS)`（未开启 turn 时报错）。
 - 档位模型与其他模型一样继承 provider 级默认参数，`type` 兼作别名（也可再写 `name` 覆盖别名）。
@@ -805,7 +806,7 @@ spring:
 
   agent:                                   # ===== 以下全部为 SDK 配置；整段不配也能正常启动，调用时才校验 =====
     default-provider: openai               # 调用未用 .using(...) 指定时需要；默认厂商（与 default-model 分开写）
-    default-model: my-model                # 默认模型：该厂商下的别名或模型真实名（旧式合并写法 openai:my-model 也兼容）
+    default-model: my-model                # 可省：该厂商下的别名或模型真实名（旧式合并写法 openai:my-model 也兼容）；default-provider 开启 turn 时省略则默认用 fable 档
 
     # ---------- 提供商列表：每个元素是"provider 名: 配置"，至少配一个 ----------
     providers:
@@ -819,7 +820,7 @@ spring:
           max-tokens: 4096                 # 可省，该提供商下所有模型的默认最大 token（含未声明的模型），模型级可覆盖
           thinking: false                  # 可省，该提供商下所有模型的思考模式默认值（true 开启 / false 关闭），不配则由平台决定
           thinking-param: reasoning_effort # 可省，默认 enable_thinking；OpenAI 兼容各平台的开关参数不同：enable_thinking / chat_template_kwargs / thinking / reasoning_effort
-          turn: false                      # 可省，默认 false；true 时开启档位轮换，models 必须齐全声明 fable/opus/sonnet/haiku 四档（type），供 SDK 自动路由
+          turn: false                      # 可省，默认 false；true 时开启档位轮换，models 必须齐全声明 fable/opus/sonnet/haiku 四档（type），供 SDK 自动路由，且可省略 default-model（默认用 fable 档）
           headers:                         # 可省，附加到每个请求的额外请求头
             X-Org: my-org                  # 示例：请求头名: 值
           models:                          # 可省；只用于声明别名与模型级参数。该平台的任意模型无需在此声明即可按真实名引用
@@ -932,7 +933,7 @@ spring:
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
 | `default-provider` | 无 | 默认厂商名；配置后 `default-model` 只写模型名 |
-| `default-model` | 无 | 默认模型：配了 default-provider 时为纯模型名，否则为旧式 `provider:别名`；未配置时启动正常，调用时报错并提示配置 |
+| `default-model` | 无 | 默认模型：配了 default-provider 时为纯模型名，否则为旧式 `provider:别名`；省略且存在开启 turn 的 provider 时默认取 fable 档（显式配置优先），否则调用时报错并提示配置 |
 | `providers[].<name>.type` | chat-completions | chat-completions / responses / anthropic-messages / gemini / ollama；旧值与厂商名可解析 |
 | `providers.<name>.base-url` | 无，必填 | 端点 |
 | `providers.<name>.api-key` | 空 | OLLAMA 可省 |

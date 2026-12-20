@@ -21,8 +21,8 @@
 - 相关文件：
   - `src/main/java/com/agent/config/AgentProperties.java` — defaultProvider/defaultModel 字段
   - `src/main/java/com/agent/Agent.java : resolveModel` — 报错文案与解析
-- 依赖方向 / 数据流：`AgentProperties → effectiveDefaultRef（合并校验）→ Agent.Builder.defaultModel → resolveModel`
-- 易变点：旧式 `default-model: provider:别名` 兼容分支；两键同配且带 `:` 时必须报错
+- 依赖方向 / 数据流：`AgentProperties + ModelRegistry → effectiveDefaultRef（合并校验 + turn 回落）→ Agent.Builder.defaultModel → resolveModel`
+- 易变点：旧式 `default-model: provider:别名` 兼容分支；两键同配且带 `:` 时必须报错；default-model 缺省时回落 turn 的 fable 档（显式配置优先，default-provider 指向非 turn provider 且无 default-model 仍报错）
 
 ## 档位模型与自动路由（turn / type: fable-opus-sonnet-haiku）
 

@@ -47,7 +47,11 @@ public class AgentProperties {
     /** 默认厂商名（与 default-model 分离配置；配置后 default-model 只写模型名，不再带 provider: 前缀）。 */
     private String defaultProvider;
 
-    /** 默认模型：配置了 default-provider 时为纯模型名（别名或真实名），否则为旧版 provider:别名 合并写法。 */
+    /**
+     * 默认模型：配置了 default-provider 时为纯模型名（别名或真实名），否则为旧版 provider:别名 合并写法。
+     * 可省略——default-provider 开启 turn（或未配 default-provider 而存在唯一 turn 的 provider）时，
+     * 默认取 fable 档；显式配置始终优先。
+     */
     private String defaultModel;
 
     private final Gate gate = new Gate();
