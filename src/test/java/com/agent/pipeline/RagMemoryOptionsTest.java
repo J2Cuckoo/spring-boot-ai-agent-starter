@@ -163,8 +163,7 @@ class RagMemoryOptionsTest {
         // DSL 层：.rag().maxResults(5).minScore(0.3) → RagOptions(5, 0.3)
         Agent agent = Agent.builder()
                 .registerProvider(Provider.openai("k"))
-                .registerModel(ModelConfig.of("m", "openai", "gpt"))
-                .defaultModel("openai:m")
+                .defaultModel("openai:gpt")
                 .build();
         try {
             com.agent.output.Conversation c = agent.chat("q")

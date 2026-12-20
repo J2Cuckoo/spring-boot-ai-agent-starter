@@ -28,7 +28,7 @@ public class HumanizeInterceptor implements Interceptor {
             改写为自然的人类口吻：去掉模板化句式与空洞修饰，保留全部事实与要点。只输出改写结果。""";
 
     protected final boolean enabled;
-    protected final String gateModel;     // provider:model，开启时必填
+    protected final String gateModel;     // 显式门禁模型 provider:别名；空时走 sonnet 档
 
     public HumanizeInterceptor(boolean enabled, String gateModel) {
         this.enabled = enabled;
@@ -45,18 +45,27 @@ public class HumanizeInterceptor implements Interceptor {
         return Mono.just(in);
     }
 
+    /** 生效门禁模型：显式配置优先，否则取 sonnet 档（须开启 turn）；两者皆无时报错。 */
+    protected String effectiveGateModel(InterceptorContext ctx) {
+        if (gateModel != null && !gateModel.isBlank()) {
+            return gateModel;
+        }
+        return ctx.agent().tierRefOrNull(com.agent.model.ModelTier.SONNET);
+    }
+
     @Override
     public Flux<ChatEvent> after(Flux<ChatEvent> events, InterceptorContext ctx) {
         if (!enabled) {
             return events;
         }
-        if (gateModel == null || gateModel.isBlank()) {
+        String effective = effectiveGateModel(ctx);
+        if (effective == null) {
             return Flux.error(new IllegalStateException(
-                    "spring.agent.gate.human-gate=true 但未配置 spring.agent.gate.model（门禁模型），"
-                            + "请在配置中补全后重试"));
+                    "spring.agent.gate.human-gate=true 但未配置门禁模型：请配置 spring.agent.gate.model，"
+                            + "或在任一 provider 开启 turn: true（自动使用 sonnet 档）"));
         }
         // 门禁模型自身不做二次门禁
-        if (gateModel.equals(ctx.namespace())) {
+        if (effective.equals(ctx.namespace())) {
             return events;
         }
         StringBuilder content = new StringBuilder();
@@ -101,6 +110,6 @@ public class HumanizeInterceptor implements Interceptor {
 
     /** 去 AI 味处理（默认走门禁模型改写，可覆盖以替换处理逻辑）。 */
     protected String humanize(String content, InterceptorContext ctx) {
-        return ctx.agent().chat(PROMPT + "\n\n" + content).using(gateModel).write();
+        return ctx.agent().chat(PROMPT + "\n\n" + content).using(effectiveGateModel(ctx)).write();
     }
 }

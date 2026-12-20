@@ -21,9 +21,9 @@ class AgentAutoConfigurationTest {
                     "spring.agent.providers.openai.type=OPENAI",
                     "spring.agent.providers.openai.base-url=http://localhost:18080",
                     "spring.agent.providers.openai.api-key=test-key",
-                    "spring.agent.models.main.provider=openai",
-                    "spring.agent.models.main.model-name=gpt-test",
-                    "spring.agent.models.main.temperature=0.7",
+                    "spring.agent.providers.openai.models[0].name=main",
+                    "spring.agent.providers.openai.models[0].model-name=gpt-test",
+                    "spring.agent.providers.openai.models[0].temperature=0.7",
                     "spring.agent.memory.database=15",
                     "spring.agent.memory.cache.ttl=30m",
                     "spring.agent.memory.cache.max-size=20MB");
@@ -65,9 +65,9 @@ class AgentAutoConfigurationTest {
                         "spring.agent.providers[0].qwen.models[2].name=odd",
                         "spring.agent.providers[0].qwen.models[2].model-name=qwen3-odd",
                         "spring.agent.providers[0].qwen.models[2].thinking=maybe",
-                        "spring.agent.models.legacy.provider=qwen",
-                        "spring.agent.models.legacy.model-name=qwen3-legacy",
-                        "spring.agent.models.legacy.thinking=true")
+                        "spring.agent.providers[0].qwen.models[3].name=legacy",
+                        "spring.agent.providers[0].qwen.models[3].model-name=qwen3-legacy",
+                        "spring.agent.providers[0].qwen.models[3].thinking=true")
                 .run(ctx -> {
                     ModelRegistry registry = ctx.getBean(ModelRegistry.class);
                     assertThat(registry.resolve("qwen:qwen3").thinking()).isFalse();
@@ -93,6 +93,181 @@ class AgentAutoConfigurationTest {
                         "spring.agent.gate.human-gate=true",
                         "spring.agent.gate.model=openai:main")
                 .run(ctx -> assertThat(ctx).hasSingleBean(com.agent.pipeline.impl.HumanizeInterceptor.class));
+    }
+
+    // ------------------------------------------------------------ 默认模型分离配置
+
+    @Test
+    void defaultProviderAndDefaultModelSplitBinds() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.default-provider=openai",
+                        "spring.agent.default-model=main",
+                        "spring.agent.providers[0].openai.base-url=http://localhost:18080",
+                        "spring.agent.providers[0].openai.api-key=test-key",
+                        "spring.agent.providers[0].openai.models[0].name=main",
+                        "spring.agent.providers[0].openai.models[0].model-name=gpt-test")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Agent agent = ctx.getBean(Agent.class);
+                    assertThat(agent.resolvedRef(agent.chat("hi"))).isEqualTo("openai:main");
+                    // 模型真实名也可直接作为 default-model（免注册直解）
+                    assertThat(agent.resolvedRef(agent.chat("hi").using("openai:gpt-real")))
+                            .isEqualTo("openai:gpt-real");
+                });
+    }
+
+    @Test
+    void legacyCombinedDefaultModelStillWorks() {
+        // 未配 default-provider 时，旧式 provider:别名 合并写法原样生效
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.default-model=openai:main",
+                        "spring.agent.providers[0].openai.base-url=http://localhost:18080",
+                        "spring.agent.providers[0].openai.models[0]=main")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx.getBean(Agent.class).resolvedRef(
+                            ctx.getBean(Agent.class).chat("hi"))).isEqualTo("openai:main");
+                });
+    }
+
+    @Test
+    void defaultProviderWithoutDefaultModelFails() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.default-provider=openai",
+                        "spring.agent.providers[0].openai.base-url=http://localhost:18080")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .hasMessageContaining("缺少 spring.agent.default-model");
+                });
+    }
+
+    @Test
+    void defaultModelWithProviderPrefixRejectedUnderSplitConfig() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.default-provider=openai",
+                        "spring.agent.default-model=openai:main",
+                        "spring.agent.providers[0].openai.base-url=http://localhost:18080")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .hasMessageContaining("不应再带 provider 前缀");
+                });
+    }
+
+    // ------------------------------------------------------------ 档位（turn）
+
+    private final ApplicationContextRunner tierRunner = new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+            .withPropertyValues(
+                    "spring.agent.default-provider=siliconflow",
+                    "spring.agent.default-model=haiku",
+                    "spring.agent.providers[0].siliconflow.base-url=https://api.siliconflow.cn/v1",
+                    "spring.agent.providers[0].siliconflow.api-key=test-key",
+                    "spring.agent.providers[0].siliconflow.turn=true",
+                    "spring.agent.providers[0].siliconflow.thinking=false",
+                    "spring.agent.providers[0].siliconflow.models[0].type=fable",
+                    "spring.agent.providers[0].siliconflow.models[0].model-name=zai-org/GLM-5.3",
+                    "spring.agent.providers[0].siliconflow.models[1].type=opus",
+                    "spring.agent.providers[0].siliconflow.models[1].model-name=deepseek-ai/DeepSeek-V4",
+                    "spring.agent.providers[0].siliconflow.models[2].type=sonnet",
+                    "spring.agent.providers[0].siliconflow.models[2].model-name=Qwen/Qwen3-72B",
+                    "spring.agent.providers[0].siliconflow.models[3].type=haiku",
+                    "spring.agent.providers[0].siliconflow.models[3].model-name=THUDM/GLM-Z1-9B-0414");
+
+    @Test
+    void tierModelsBindAndRoute() {
+        tierRunner.run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            ModelRegistry registry = ctx.getBean(ModelRegistry.class);
+            Agent agent = ctx.getBean(Agent.class);
+
+            // type 即别名：引用 siliconflow:sonnet；继承 provider 级参数
+            assertThat(registry.resolveTier(com.agent.model.ModelTier.SONNET).modelName())
+                    .isEqualTo("Qwen/Qwen3-72B");
+            assertThat(registry.resolve("siliconflow:fable").modelName()).isEqualTo("zai-org/GLM-5.3");
+            assertThat(registry.resolve("siliconflow:fable").thinking()).isFalse();
+
+            // 默认模型走分离配置；档位路由与显式档位
+            assertThat(agent.resolvedRef(agent.chat("hi"))).isEqualTo("siliconflow:haiku");
+            assertThat(agent.resolvedRef(agent.chat("hi", com.agent.model.ModelTier.OPUS)))
+                    .isEqualTo("siliconflow:opus");
+            assertThat(agent.resolvedRef(agent.chat("hi").using(com.agent.model.ModelTier.SONNET)))
+                    .isEqualTo("siliconflow:sonnet");
+        });
+    }
+
+    @Test
+    void tierRoutingFallsBackToDefaultModelWithoutTurn() {
+        // 未开启 turn：显式 using(ModelTier) 立即报错；chat(prompt, tier) 回落默认模型
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.default-provider=openai",
+                        "spring.agent.default-model=main",
+                        "spring.agent.providers[0].openai.base-url=http://localhost:18080",
+                        "spring.agent.providers[0].openai.models[0]=main")
+                .run(ctx -> {
+                    Agent agent = ctx.getBean(Agent.class);
+                    assertThat(agent.resolvedRef(agent.chat("hi", com.agent.model.ModelTier.HAIKU)))
+                            .isEqualTo("openai:main");
+                    org.assertj.core.api.Assertions.assertThatThrownBy(
+                                    () -> agent.chat("hi").using(com.agent.model.ModelTier.HAIKU))
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("未配置档位模型");
+                });
+    }
+
+    @Test
+    void turnedProviderMissingTierFailsStartup() {
+        // 只声明三档（缺 haiku）：turn=true 时启动即报错并点名缺失档位
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.agent.providers[0].siliconflow.base-url=https://api.siliconflow.cn/v1",
+                        "spring.agent.providers[0].siliconflow.turn=true",
+                        "spring.agent.providers[0].siliconflow.models[0].type=fable",
+                        "spring.agent.providers[0].siliconflow.models[0].model-name=zai-org/GLM-5.3",
+                        "spring.agent.providers[0].siliconflow.models[1].type=opus",
+                        "spring.agent.providers[0].siliconflow.models[1].model-name=deepseek-ai/DeepSeek-V4",
+                        "spring.agent.providers[0].siliconflow.models[2].type=sonnet",
+                        "spring.agent.providers[0].siliconflow.models[2].model-name=Qwen/Qwen3-72B")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .hasMessageContaining("四档模型必须齐全")
+                            .hasMessageContaining("haiku");
+                });
+    }
+
+    @Test
+    void unknownTierTypeFailsStartup() {
+        tierRunner.withPropertyValues(
+                        "spring.agent.providers[0].siliconflow.models[2].type=reasoning")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .hasMessageContaining("无法识别的模型档位");
+                });
+    }
+
+    @Test
+    void tierModelWithoutModelNameFailsStartup() {
+        tierRunner.withPropertyValues(
+                        "spring.agent.providers[0].siliconflow.models[1].model-name=")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .hasMessageContaining("缺少 model-name");
+                });
     }
 
     @Test

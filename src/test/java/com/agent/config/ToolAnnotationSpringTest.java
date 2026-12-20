@@ -37,12 +37,10 @@ class ToolAnnotationSpringTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class, HostConfig.class))
             .withPropertyValues(
-                    "spring.agent.default-model=openai:main",
+                    "spring.agent.default-model=openai:gpt-test",
                     "spring.agent.providers.openai.type=OPENAI",
                     "spring.agent.providers.openai.base-url=http://localhost:18080",
-                    "spring.agent.providers.openai.api-key=test-key",
-                    "spring.agent.models.main.provider=openai",
-                    "spring.agent.models.main.model-name=gpt-test");
+                    "spring.agent.providers.openai.api-key=test-key");
 
     @Test
     void annotatedBeanToolsAutoRegisteredAndAutoLoaded() {
@@ -77,12 +75,10 @@ class ToolAnnotationSpringTest {
         ApplicationContextRunner plain = new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
                 .withPropertyValues(
-                        "spring.agent.default-model=openai:main",
+                        "spring.agent.default-model=openai:gpt-test",
                         "spring.agent.providers.openai.type=OPENAI",
                         "spring.agent.providers.openai.base-url=http://localhost:18080",
-                        "spring.agent.providers.openai.api-key=test-key",
-                        "spring.agent.models.main.provider=openai",
-                        "spring.agent.models.main.model-name=gpt-test");
+                        "spring.agent.providers.openai.api-key=test-key");
         plain.run(ctx -> {
             assertThat(ctx).hasSingleBean(AnnotatedToolRegistry.class);
             assertThat(ctx.getBean(AnnotatedToolRegistry.class).all()).isEmpty();

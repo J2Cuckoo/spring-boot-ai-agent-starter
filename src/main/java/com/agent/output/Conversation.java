@@ -157,6 +157,16 @@ public final class Conversation {
         return this;
     }
 
+    /**
+     * 按档位指定模型：走唯一开启 {@code turn: true} 的 provider 下以 {@code type} 声明的该档位模型。
+     * 未配置档位（无 turn）时立即报错；静默回落默认模型请用 {@code agent.chat(prompt, ModelTier)}。
+     */
+    public Conversation using(com.agent.model.ModelTier tier) {
+        requireActive();
+        this.using = agent.tierRef(tier);
+        return this;
+    }
+
     /** 本次调用单次尝试的首响应超时（覆盖全局 firstTokenTimeout；0 或负值关闭，null 沿用全局）。 */
     public Conversation firstTokenTimeout(Duration timeout) {
         requireActive();

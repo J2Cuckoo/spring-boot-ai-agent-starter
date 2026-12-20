@@ -91,4 +91,91 @@ class ModelRegistryTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("非法模型引用");
     }
+
+    // ------------------------------------------------------------ 档位（turn）
+
+    private static ModelRegistry turnedRegistry(boolean turn, ModelTier... tiers) {
+        ModelRegistry registry = new ModelRegistry();
+        registry.registerProvider(Provider.builder("siliconflow", ProviderType.OPENAI_CHAT_COMPLETIONS)
+                .baseUrl("https://api.siliconflow.cn/v1").apiKey("k").turn(turn).build());
+        for (ModelTier tier : tiers) {
+            String key = tier.name().toLowerCase(java.util.Locale.ROOT);
+            registry.registerModel(ModelConfig.builder(key, "siliconflow", "model-" + key)
+                    .tier(tier).build());
+        }
+        return registry;
+    }
+
+    @Test
+    void tierResolutionUnderTurnedProvider() {
+        ModelRegistry registry = turnedRegistry(true, ModelTier.values());
+
+        registry.validateTiers();
+        assertThat(registry.tieredProvider()).contains("siliconflow");
+        assertThat(registry.resolveTier(ModelTier.SONNET).modelName()).isEqualTo("model-sonnet");
+        assertThat(registry.tryResolveTier(ModelTier.HAIKU)).isPresent();
+        // type 即别名：provider:sonnet 直接引用
+        assertThat(registry.resolve("siliconflow:fable").tier()).isEqualTo(ModelTier.FABLE);
+    }
+
+    @Test
+    void turnOffByDefaultMeansNoTierRouting() {
+        ModelRegistry registry = turnedRegistry(false, ModelTier.FABLE);
+
+        // turn 默认 false：不参与自动路由，校验通过
+        registry.validateTiers();
+        assertThat(registry.tieredProvider()).isEmpty();
+        assertThat(registry.tryResolveTier(ModelTier.FABLE)).isEmpty();
+        assertThatThrownBy(() -> registry.resolveTier(ModelTier.FABLE))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("未配置档位模型");
+        // type 声明的模型仍可作为普通别名引用
+        assertThat(registry.resolve("siliconflow:fable").modelName()).isEqualTo("model-fable");
+    }
+
+    @Test
+    void turnedProviderMustDeclareAllFourTiers() {
+        ModelRegistry registry = turnedRegistry(true, ModelTier.FABLE, ModelTier.SONNET);
+
+        assertThatThrownBy(registry::validateTiers)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("四档模型必须齐全")
+                .hasMessageContaining("opus");
+        assertThatThrownBy(() -> registry.resolveTier(ModelTier.OPUS))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("缺少: opus");
+    }
+
+    @Test
+    void duplicateTierRejected() {
+        ModelRegistry registry = turnedRegistry(true, ModelTier.values());
+        registry.registerModel(ModelConfig.builder("sonnet2", "siliconflow", "model-sonnet-2")
+                .tier(ModelTier.SONNET).build());
+
+        assertThatThrownBy(registry::validateTiers)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("重复声明")
+                .hasMessageContaining("siliconflow:sonnet2");
+    }
+
+    @Test
+    void multipleTurnedProvidersRejected() {
+        ModelRegistry registry = turnedRegistry(true, ModelTier.values());
+        registry.registerProvider(Provider.builder("other", ProviderType.OPENAI_CHAT_COMPLETIONS)
+                .baseUrl("https://api.other.com/v1").apiKey("k").turn(true).build());
+
+        assertThatThrownBy(registry::validateTiers)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("多个 provider 同时开启 turn");
+    }
+
+    @Test
+    void tierParseRejectsUnknownValue() {
+        assertThatThrownBy(() -> ModelTier.parse("reasoning"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("无法识别的模型档位")
+                .hasMessageContaining("fable / opus / sonnet / haiku");
+        // 大小写不敏感
+        assertThat(ModelTier.parse("  SONNET ")).isEqualTo(ModelTier.SONNET);
+    }
 }

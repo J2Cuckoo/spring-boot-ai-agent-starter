@@ -73,6 +73,8 @@ public final class Agent implements AutoCloseable {
         this.resilience = config.resilienceManager() != null
                 ? config.resilienceManager()
                 : new ResilienceManager(config.resilience());
+        // 档位校验：turn=true 的 provider 四档必须齐全（Builder 模式与 Spring 装配一致，启动即报）
+        config.registry().validateTiers();
         this.toolExecutor = new ToolExecutor();
         List<com.agent.pipeline.Interceptor> interceptors = new ArrayList<>(config.interceptors());
         // Builder 模式下注册了 MemoryStore/RagStore 时自动补齐内置拦截器（Spring 装配在 AutoConfiguration 完成）
@@ -102,6 +104,19 @@ public final class Agent implements AutoCloseable {
     /** 不触发调用，返回 Conversation，必须接终结方式。 */
     public Conversation chat(String prompt) {
         return new Conversation(this, prompt);
+    }
+
+    /**
+     * 按档位开启对话：任一 provider 开启 {@code turn: true} 时用对应档位模型，
+     * 未配置档位时回落默认模型（内部自动路由用，显式指定请用 {@code conversation.using(ModelTier)}）。
+     */
+    public Conversation chat(String prompt, com.agent.model.ModelTier tier) {
+        Conversation conversation = chat(prompt);
+        String ref = tier == null ? null : tierRefOrNull(tier);
+        if (ref != null) {
+            conversation.using(ref);
+        }
+        return conversation;
     }
 
     public Conversation chat(ChatRequest request) {
@@ -193,9 +208,22 @@ public final class Agent implements AutoCloseable {
     public ModelConfig resolveModel(Conversation c) {
         String ref = c.using() != null ? c.using() : config.defaultModel();
         if (ref == null || ref.isBlank()) {
-            throw new IllegalStateException("未指定模型：请配置 spring.agent.default-model 或使用 .using(\"provider:model\")");
+            throw new IllegalStateException("未指定模型：请配置 spring.agent.default-provider 与 "
+                    + "spring.agent.default-model（或旧版 default-model: provider:别名），或使用 .using(...)");
         }
         return config.registry().resolve(ref);
+    }
+
+    /** 档位引用（provider:别名）；未开启 turn 时返回 null，不抛错。 */
+    public String tierRefOrNull(com.agent.model.ModelTier tier) {
+        return config.registry().tryResolveTier(tier)
+                .map(ModelConfig::ref)
+                .orElse(null);
+    }
+
+    /** 档位引用（provider:别名）；未配置档位（无 turn）时抛 {@link IllegalStateException}。 */
+    public String tierRef(com.agent.model.ModelTier tier) {
+        return config.registry().resolveTier(tier).ref();
     }
 
     public String resolvedRef(Conversation c) {
@@ -310,11 +338,6 @@ public final class Agent implements AutoCloseable {
 
         public Builder registerProvider(Provider provider) {
             cb.registerProvider(provider);
-            return this;
-        }
-
-        public Builder registerModel(ModelConfig model) {
-            cb.registerModel(model);
             return this;
         }
 

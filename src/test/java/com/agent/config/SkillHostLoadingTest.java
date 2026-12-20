@@ -27,12 +27,10 @@ class SkillHostLoadingTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(AgentAutoConfiguration.class))
             .withPropertyValues(
-                    "spring.agent.default-model=openai:main",
+                    "spring.agent.default-model=openai:gpt",
                     "spring.agent.providers.openai.type=OPENAI",
                     "spring.agent.providers.openai.base-url=http://localhost:18080",
-                    "spring.agent.providers.openai.api-key=k",
-                    "spring.agent.models.main.provider=openai",
-                    "spring.agent.models.main.model-name=gpt");
+                    "spring.agent.providers.openai.api-key=k");
 
     @Test
     void loadsHostSkillMdFromConfiguredDirectory(@TempDir Path dir) throws Exception {

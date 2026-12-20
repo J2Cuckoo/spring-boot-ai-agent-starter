@@ -2,7 +2,6 @@ package com.agent.tool;
 
 import com.agent.Agent;
 import com.agent.contract.Tool;
-import com.agent.model.ModelConfig;
 import com.agent.model.Provider;
 import org.junit.jupiter.api.Test;
 
@@ -41,8 +40,7 @@ class ToolRegistrationTest {
     void declarativeRegistrationViaBuilder() {
         Agent agent = Agent.builder()
                 .registerProvider(Provider.openai("k"))
-                .registerModel(ModelConfig.of("m", "openai", "gpt"))
-                .defaultModel("openai:m")
+                .defaultModel("openai:gpt")
                 .tool(new EchoTool())              // Builder 声明式，无需 @PostConstruct
                 .build();
         try {
@@ -56,8 +54,7 @@ class ToolRegistrationTest {
     void declarativeRegistrationViaAgentMethod() {
         Agent agent = Agent.builder()
                 .registerProvider(Provider.openai("k"))
-                .registerModel(ModelConfig.of("m", "openai", "gpt"))
-                .defaultModel("openai:m")
+                .defaultModel("openai:gpt")
                 .build();
         try {
             agent.registerTool(new EchoTool());     // 也可运行时注册

@@ -5,7 +5,6 @@ import org.springframework.util.unit.DataSize;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -13,10 +12,13 @@ import java.util.Map;
  * 宿主配置绑定：{@code spring.agent.*}。SDK 不内置任何固定 Key 或端点。
  *
  * <p>providers 为列表结构，每个元素是"provider 名到配置"的单键映射，模型内嵌在 provider 下。
- * 模型无需注册：provider 配置了端点与 key，其下任意模型即可按真实名直接引用，models 只用于声明别名与模型级参数：</p>
+ * 模型无需注册：provider 配置了端点与 key，其下任意模型即可按真实名直接引用，models 只用于声明别名与模型级参数。
+ * 默认模型推荐分离配置 default-provider 与 default-model（旧版合并写法 default-model: provider:别名 仍兼容）：</p>
  * <pre>{@code
  * spring:
  *   agent:
+ *     default-provider: deepseek            # 默认厂商
+ *     default-model: deepseek-chat          # 默认模型（该厂商下的别名或真实名）
  *     providers:
  *       - deepseek:
  *           type: chat-completions          # chat-completions / responses / anthropic-messages
@@ -30,16 +32,22 @@ import java.util.Map;
  *           type: OPENAI
  *           base-url: https://api.openai.com/v1
  *           api-key: ${OPENAI_API_KEY}
+ *           turn: true                      # 档位轮换开关：开启后 models 需齐全声明四档（type: fable/opus/sonnet/haiku）
  *           models:
  *             - name: mini                  # 对象形式：完整模型配置
  *               model-name: gpt-4o-mini
  *               temperature: 0.7
+ *             - type: sonnet                # 档位形式：type 即别名，SDK 自动路由（记忆整合 haiku / 门禁 sonnet）
+ *               model-name: gpt-4o
  * }</pre>
  */
 @ConfigurationProperties(prefix = "spring.agent")
 public class AgentProperties {
 
-    /** 默认模型引用 provider:别名。 */
+    /** 默认厂商名（与 default-model 分离配置；配置后 default-model 只写模型名，不再带 provider: 前缀）。 */
+    private String defaultProvider;
+
+    /** 默认模型：配置了 default-provider 时为纯模型名（别名或真实名），否则为旧版 provider:别名 合并写法。 */
     private String defaultModel;
 
     private final Gate gate = new Gate();
@@ -57,8 +65,13 @@ public class AgentProperties {
      */
     private List<Map<String, Object>> providers = new ArrayList<>();
 
-    /** 顶层模型配置（可选，与 provider 内嵌 models 并存，provider 名引用）。 */
-    private Map<String, ModelProps> models = new LinkedHashMap<>();
+    public String getDefaultProvider() {
+        return defaultProvider;
+    }
+
+    public void setDefaultProvider(String defaultProvider) {
+        this.defaultProvider = defaultProvider;
+    }
 
     public String getDefaultModel() {
         return defaultModel;
@@ -102,14 +115,6 @@ public class AgentProperties {
 
     public void setProviders(List<Map<String, Object>> providers) {
         this.providers = providers;
-    }
-
-    public Map<String, ModelProps> getModels() {
-        return models;
-    }
-
-    public void setModels(Map<String, ModelProps> models) {
-        this.models = models;
     }
 
     // ---------------------------------------------------------------- gate
@@ -637,93 +642,6 @@ public class AgentProperties {
 
         public void setRateLimitBurst(double v) {
             this.rateLimitBurst = v;
-        }
-    }
-
-    // ---------------------------------------------------------------- models（顶层旧结构）
-
-    public static class ModelProps {
-        private String provider;
-        private String modelName;
-        private Double temperature;
-        private Integer maxTokens;
-        private Boolean stream = Boolean.TRUE;
-        /** 思考模式默认值：true 开启 / false 关闭；未配置时由平台决定。 */
-        private Boolean thinking;
-        private Map<String, Object> extra = new LinkedHashMap<>();
-        private final MemoryOverride memory = new MemoryOverride();
-
-        public String getProvider() {
-            return provider;
-        }
-
-        public void setProvider(String provider) {
-            this.provider = provider;
-        }
-
-        public String getModelName() {
-            return modelName;
-        }
-
-        public void setModelName(String modelName) {
-            this.modelName = modelName;
-        }
-
-        public Double getTemperature() {
-            return temperature;
-        }
-
-        public void setTemperature(Double temperature) {
-            this.temperature = temperature;
-        }
-
-        public Integer getMaxTokens() {
-            return maxTokens;
-        }
-
-        public void setMaxTokens(Integer maxTokens) {
-            this.maxTokens = maxTokens;
-        }
-
-        public Boolean getStream() {
-            return stream;
-        }
-
-        public void setStream(Boolean stream) {
-            this.stream = stream;
-        }
-
-        public Boolean getThinking() {
-            return thinking;
-        }
-
-        public void setThinking(Boolean thinking) {
-            this.thinking = thinking;
-        }
-
-        public Map<String, Object> getExtra() {
-            return extra;
-        }
-
-        public void setExtra(Map<String, Object> extra) {
-            this.extra = extra;
-        }
-
-        public MemoryOverride getMemory() {
-            return memory;
-        }
-
-        public static class MemoryOverride {
-            /** 模型级记忆库覆盖，高于全局。 */
-            private Integer database;
-
-            public Integer getDatabase() {
-                return database;
-            }
-
-            public void setDatabase(Integer database) {
-                this.database = database;
-            }
         }
     }
 }

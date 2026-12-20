@@ -135,7 +135,9 @@ public class AgentAutoConfiguration {
                         .temperature(asDouble(cfg.get("temperature")))
                         .maxTokens(asInt(cfg.get("max-tokens")))
                         .thinking(asBoolean(cfg.get("thinking")))
-                        .thinkingParam(thinkingParamOf(cfg.get("thinking-param"), name));
+                        .thinkingParam(thinkingParamOf(cfg.get("thinking-param"), name))
+                        // 档位轮换开关：true 时其下四档（type 声明）模型供 SDK 自动路由，默认 false
+                        .turn(asBoolean(cfg.get("turn")));
                 String apiKey = asString(cfg.get("api-key"));
                 if (apiKey != null) {
                     builder.apiKey(apiKey);
@@ -218,7 +220,7 @@ public class AgentAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public ModelRegistry modelRegistry(AgentProperties props, ProviderRegistry providers,
+    public ModelRegistry modelRegistry(ProviderRegistry providers,
                                        org.springframework.core.env.Environment env) {
         ModelRegistry registry = new ModelRegistry();
         providers.all().forEach(registry::registerProvider);
@@ -247,8 +249,22 @@ public class AgentAutoConfiguration {
                     } else if (item instanceof Map<?, ?> modelCfgRaw) {
                         @SuppressWarnings("unchecked")
                         Map<String, Object> modelCfg = (Map<String, Object>) modelCfgRaw;
+                        // type: fable/opus/sonnet/haiku —— 声明档位；未写 name 时 type 兼作别名
+                        String typeRaw = asString(modelCfg.get("type"));
+                        com.agent.model.ModelTier tier = typeRaw == null || typeRaw.isBlank()
+                                ? null : com.agent.model.ModelTier.parse(typeRaw);
                         String alias = asString(modelCfg.get("name"));
+                        if (alias == null && tier != null) {
+                            alias = tier.name().toLowerCase(java.util.Locale.ROOT);
+                        }
                         String modelName = asString(modelCfg.get("model-name"));
+                        if (modelName != null && modelName.isBlank()) {
+                            modelName = null;
+                        }
+                        if (tier != null && modelName == null) {
+                            throw new IllegalArgumentException("provider[" + providerName + "] 的 "
+                                    + alias + " 档位模型缺少 model-name");
+                        }
                         if (alias == null || modelName == null) {
                             continue;
                         }
@@ -269,6 +285,7 @@ public class AgentAutoConfiguration {
                                         ? asInt(modelCfg.get("max-tokens")) : providerMaxTokens)
                                 .stream(stream)
                                 .thinking(modelThinking != null ? modelThinking : providerThinking)
+                                .tier(tier)
                                 .extra(extra)
                                 .memoryDatabase(memoryDb)
                                 .build());
@@ -277,17 +294,30 @@ public class AgentAutoConfiguration {
             }
         }
 
-        // 顶层 models（旧结构，与内嵌 models 并存）
-        props.getModels().forEach((alias, m) -> registry.registerModel(ModelConfig.builder(
-                        alias, m.getProvider(), m.getModelName())
-                .temperature(m.getTemperature())
-                .maxTokens(m.getMaxTokens())
-                .stream(m.getStream())
-                .thinking(m.getThinking())
-                .extra(m.getExtra())
-                .memoryDatabase(m.getMemory().getDatabase())
-                .build()));
+        // 档位校验：turn: true 的 provider 四档（fable/opus/sonnet/haiku）必须齐全，缺失启动即报
+        registry.validateTiers();
         return registry;
+    }
+
+    /**
+     * 合成默认模型引用：default-provider 与 default-model 分离配置时拼接；
+     * 只配 default-model 时按旧版 provider:别名 合并写法原样使用。
+     */
+    static String effectiveDefaultRef(AgentProperties props) {
+        String provider = props.getDefaultProvider();
+        String model = props.getDefaultModel();
+        if (provider == null || provider.isBlank()) {
+            return model;
+        }
+        if (model == null || model.isBlank()) {
+            throw new IllegalStateException("已配置 spring.agent.default-provider=" + provider
+                    + "，但缺少 spring.agent.default-model");
+        }
+        if (model.indexOf(':') >= 0) {
+            throw new IllegalStateException("default-provider 与 default-model 已分离配置，"
+                    + "default-model 不应再带 provider 前缀: " + model);
+        }
+        return provider + ":" + model;
     }
 
     /** 只认 true / false（大小写不敏感）；其余写法按未配置处理。 */
@@ -597,7 +627,7 @@ public class AgentAutoConfiguration {
                        AnnotatedToolRegistry annotatedTools,
                        AgentHolder holder) {
         Agent.Builder builder = Agent.builder()
-                .defaultModel(props.getDefaultModel())
+                .defaultModel(effectiveDefaultRef(props))
                 .modelRegistry(modelRegistry)
                 .httpClient(nettyHttpClient)
                 .resilienceManager(resilience)
@@ -687,11 +717,12 @@ public class AgentAutoConfiguration {
         @ConditionalOnMissingBean
         public MemoryConsolidator memoryConsolidator(DefaultMemoryStore store, AgentProperties props,
                                                      AgentHolder holder) {
-            // 整合浓缩交给默认模型（经 AgentHolder 延迟解引用，装配期打破循环）
+            // 整合浓缩优先走 haiku 档（未开启 turn 时回落默认模型，经 AgentHolder 延迟解引用打破装配期循环）
             return new MemoryConsolidator(store, toMemoryConfig(props),
                     transcripts -> holder.get().chat(
                                     "将对话整理为要点列表，每条一行：\n\n"
-                                            + String.join("\n", transcripts))
+                                            + String.join("\n", transcripts),
+                                    com.agent.model.ModelTier.HAIKU)
                             .write());
         }
 

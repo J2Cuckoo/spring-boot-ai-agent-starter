@@ -1,9 +1,11 @@
 package com.agent.model;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * (provider, modelName) 二维注册表。引用语法 {@code provider:model} 以第一个
@@ -70,6 +72,73 @@ public final class ModelRegistry {
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
+    }
+
+    // ------------------------------------------------------------ 档位（turn）
+
+    /**
+     * 解析档位模型：取唯一开启 {@code turn: true} 的 provider 下以 {@code type} 声明的该档位模型。
+     * 未开启 turn、档位缺失或声明重复时抛 {@link IllegalStateException}。
+     */
+    public ModelConfig resolveTier(ModelTier tier) {
+        return resolveTierIn(requireTieredProvider(), tier);
+    }
+
+    /** 解析档位模型；未开启 turn 时返回空（其余配置错误照常抛出）。 */
+    public Optional<ModelConfig> tryResolveTier(ModelTier tier) {
+        return tieredProvider().map(p -> resolveTierIn(p, tier));
+    }
+
+    /**
+     * 启动期校验档位配置：开启 {@code turn: true} 的 provider 至多一个（多于一个抛错）；
+     * 开启时 fable / opus / sonnet / haiku 四档必须齐全且不重复，缺失即抛 {@link IllegalStateException}。
+     * 未开启 turn 时为空操作。
+     */
+    public void validateTiers() {
+        tieredProvider().ifPresent(provider -> {
+            for (ModelTier tier : ModelTier.values()) {
+                resolveTierIn(provider, tier);
+            }
+        });
+    }
+
+    /** 唯一开启 turn 的 provider 名；不存在返回空，多于一个抛错。 */
+    public Optional<String> tieredProvider() {
+        List<String> turned = providers.all().stream()
+                .filter(Provider::turn)
+                .map(Provider::name)
+                .toList();
+        if (turned.isEmpty()) {
+            return Optional.empty();
+        }
+        if (turned.size() > 1) {
+            throw new IllegalStateException("多个 provider 同时开启 turn: true（"
+                    + String.join(", ", turned) + "），档位模型只能属于一个 provider");
+        }
+        return Optional.of(turned.get(0));
+    }
+
+    private String requireTieredProvider() {
+        return tieredProvider().orElseThrow(() -> new IllegalStateException(
+                "未配置档位模型：请在任一 provider 设置 turn: true，并在其 models 下用 "
+                        + "type: fable / opus / sonnet / haiku 声明四档"));
+    }
+
+    /** 指定 provider 下该档位的唯一模型；缺失或重复时报错（错误信息带 provider 名）。 */
+    private ModelConfig resolveTierIn(String provider, ModelTier tier) {
+        List<ModelConfig> hits = models.values().stream()
+                .filter(m -> m.provider().equals(provider) && m.tier() == tier)
+                .toList();
+        String key = tier.name().toLowerCase(java.util.Locale.ROOT);
+        if (hits.isEmpty()) {
+            throw new IllegalStateException("provider[" + provider + "] 开启了 turn: true，四档模型必须齐全，缺少: "
+                    + key + "（在其 models 下用 type: " + key + " 声明）");
+        }
+        if (hits.size() > 1) {
+            throw new IllegalStateException("provider[" + provider + "] 的 " + key + " 档模型重复声明: "
+                    + hits.stream().map(ModelConfig::ref).collect(Collectors.joining(", ")));
+        }
+        return hits.get(0);
     }
 
     public Map<String, ModelConfig> models(String provider) {

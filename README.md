@@ -33,14 +33,14 @@
 <dependency>
     <groupId>io.github.j2cuckoo</groupId>
     <artifactId>spring-boot-ai-agent-starter</artifactId>
-    <version>2.4.8</version>
+    <version>2.4.9</version>
 </dependency>
 ```
 
 Gradle：
 
 ```groovy
-implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.8'
+implementation 'io.github.j2cuckoo:spring-boot-ai-agent-starter:2.4.9'
 ```
 ### 1.3 可选依赖
 
@@ -87,7 +87,8 @@ mvn install:install-file -Dfile=spring-boot-ai-agent-starter-1.0.4.jar \
 ```yaml
 spring:
   agent:
-    default-model: deepseek:deepseek-chat
+    default-provider: deepseek        # 默认厂商（推荐与 default-model 分开写）
+    default-model: deepseek-chat      # 默认模型：该厂商下的别名或真实模型名
     providers:
       - deepseek:
           type: deepseek            # 写厂商名即按 Chat Completions 兼容格式处理并告警
@@ -96,6 +97,8 @@ spring:
           models:
             - deepseek-chat         # 字符串形式，别名等于真实模型名
 ```
+
+默认模型支持两种写法：新式 `default-provider` + `default-model` 分离配置（default-model 只写模型名），以及旧式合并写法 `default-model: provider:别名`——只配了 `default-model` 时按旧式解析，两者同时配置且 `default-model` 带 `:` 前缀时启动报错。
 
 模型无需注册：provider 配置了端点与 key 之后，`provider:模型真实名` 可以直接引用该平台的任意模型（如 `deepseek:deepseek-reasoner`）；`models` 只用于声明别名或模型级参数。
 
@@ -211,7 +214,7 @@ agent.chat("讲故事")
 | `.thinking(boolean)` | 开启或关闭本次调用的思考模式，见 4.2 |
 | `.tool(Tool)`、`.tool(ToolSpec)` | 声明本次可用工具（追加） |
 | `.tools(String...)` | 只加载指定已注册工具（未注册名报错） |
-| `.using("provider:model")`、`.using(ModelRef)` | 切换模型 |
+| `.using("provider:model")`、`.using(ModelRef)`、`.using(ModelTier)` | 切换模型（ModelTier 走 turn 开启的档位模型，见 4.1） |
 | `.rag()`、`.rag(Consumer)` | 本次调用的 RAG 参数，见 4.4 |
 | `.memory()`、`.memory(Consumer)` | 本次调用的记忆参数，见 4.4 |
 | `.stream()` | 进入流式订阅阶段 |
@@ -223,7 +226,8 @@ agent.chat("讲故事")
 ```yaml
 spring:
   agent:
-    default-model: openai:gpt-4o-mini
+    default-provider: openai
+    default-model: gpt-4o-mini
     providers:
       - openai:
           type: chat-completions
@@ -246,22 +250,48 @@ spring:
           models:
             - deepseek-v4-flash
             - deepseek-v4-pro
+      - siliconflow:                        # 档位轮换示例：turn 开启后四档模型供 SDK 自动路由
+          turn: true                        # 可省，默认 false；true 时 models 必须齐全声明四档
+          base-url: https://api.siliconflow.cn/v1
+          api-key: ${SILICONFLOW_API_KEY}
+          models:
+            - type: fable                   # type 即档位，也兼作别名（引用 siliconflow:fable）
+              model-name: zai-org/GLM-5.3
+            - type: opus
+              model-name: deepseek-ai/DeepSeek-V4
+            - type: sonnet
+              model-name: Qwen/Qwen3-72B-Instruct
+            - type: haiku
+              model-name: THUDM/GLM-Z1-9B-0414
 ```
 
 `type` 按协议格式填写：`chat-completions`（OpenAI Chat Completions，含各类兼容厂商）、`responses`（OpenAI Responses API）、`anthropic-messages`（Anthropic Messages）、`gemini`、`ollama`。旧值 OPENAI/CLAUDE/CUSTOM 等仍可解析，写厂商名（如 deepseek）按 chat-completions 处理并告警。provider 级的 `temperature`、`max-tokens` 作为其下所有模型的默认值。
 
+**默认模型**：推荐 `default-provider` + `default-model` 分离配置（default-model 只写该厂商下的模型名）；旧式合并写法 `default-model: openai:gpt-4o-mini` 仍兼容（只配 `default-model` 且未配 `default-provider` 时按旧式解析）。
+
 ```java
 import com.agent.model.ModelRef;
+import com.agent.model.ModelTier;
 
 String a = agent.chat("你好").write();
 String b = agent.chat("复杂推理").using("openai:strong").write();
 String c = agent.chat("写作").using(ModelRef.of("openai", "strong")).write();
 String d = agent.chat("翻译").using("openai:gpt-4o").write();     // 未在 models 中声明，按真实模型名直接引用
+String e = agent.chat("改写").using(ModelTier.SONNET).write();    // 档位模型：turn 开启的 provider 下 type: sonnet 那条
 ```
 
 **模型无需注册**：provider 配好端点与 key 之后，其下任意模型都可以按真实名直接引用，不必先在 `models` 里声明。模型是否存在由平台判定——平台回报不存在时，调用抛 `MODEL_NOT_FOUND` 并点名模型（如 `模型不存在: openai:gpt-4x`），不重试；只有 provider 本身没配置才在本地报错。`models` 只用于声明别名（`name` ≠ `model-name`）和模型级参数。
 
 引用格式 `provider:别名或模型真实名`，按第一个 `:` 分割，模型名里可以再带冒号（如 `llama3:8b`）。DeepSeek、Moonshot、通义等 OpenAI 兼容厂商的 `type` 写 `CUSTOM`、`OPENAI` 或厂商名都可以。
+
+#### 档位模型（turn）
+
+模型档位是跨厂商统一的能力分层：`fable`（旗舰）/ `opus`（强）/ `sonnet`（均衡）/ `haiku`（轻量）。在任一 provider 上配 `turn: true` 并在其 `models` 下用 `type: <档位>` 声明模型后：
+
+- 启动即校验：开启 `turn` 的 provider 至多一个，且四档必须齐全、不重复，缺失直接启动报错（错误信息点名缺失档位）；`turn` 默认 false、可以不写，不开启时 `type` 声明的模型只是普通别名模型。
+- SDK 内部自动路由走档位：记忆整合用 `haiku`、真人门禁（未配 `gate.model` 时）用 `sonnet`；未开启 turn 时这些内部调用回落默认模型。
+- 调用侧显式指定：`agent.chat(prompt, ModelTier.OPUS)`（未开启 turn 时回落默认模型）或 `conversation.using(ModelTier.OPUS)`（未开启 turn 时报错）。
+- 档位模型与其他模型一样继承 provider 级默认参数，`type` 兼作别名（也可再写 `name` 覆盖别名）。
 
 ### 4.2 提示词模板、温度与思考模式
 
@@ -774,7 +804,8 @@ spring:
       database: 0                          # 可省，默认 0；宿主程序用这个库，SDK 记忆用独立的 spring.agent.memory.database
 
   agent:                                   # ===== 以下全部为 SDK 配置；整段不配也能正常启动，调用时才校验 =====
-    default-model: openai:my-model         # 调用未用 .using(...) 指定时需要；格式 provider:别名或模型真实名
+    default-provider: openai               # 调用未用 .using(...) 指定时需要；默认厂商（与 default-model 分开写）
+    default-model: my-model                # 默认模型：该厂商下的别名或模型真实名（旧式合并写法 openai:my-model 也兼容）
 
     # ---------- 提供商列表：每个元素是"provider 名: 配置"，至少配一个 ----------
     providers:
@@ -788,11 +819,24 @@ spring:
           max-tokens: 4096                 # 可省，该提供商下所有模型的默认最大 token（含未声明的模型），模型级可覆盖
           thinking: false                  # 可省，该提供商下所有模型的思考模式默认值（true 开启 / false 关闭），不配则由平台决定
           thinking-param: reasoning_effort # 可省，默认 enable_thinking；OpenAI 兼容各平台的开关参数不同：enable_thinking / chat_template_kwargs / thinking / reasoning_effort
+          turn: false                      # 可省，默认 false；true 时开启档位轮换，models 必须齐全声明 fable/opus/sonnet/haiku 四档（type），供 SDK 自动路由
           headers:                         # 可省，附加到每个请求的额外请求头
             X-Org: my-org                  # 示例：请求头名: 值
           models:                          # 可省；只用于声明别名与模型级参数。该平台的任意模型无需在此声明即可按真实名引用
             - gpt-4o-mini                  # 字符串形式，别名等于厂商真实模型名；引用方式 openai:gpt-4o-mini
             - gpt-4o                       # 未声明的模型同样可用，如 .using("openai:gpt-4.1")
+            - name: my-model               # 对象形式：别名 ≠ 真实名时声明，引用方式 openai:my-model
+              model-name: gpt-4o-mini      # 必填，厂商真实模型名
+              temperature: 0.5             # 可省，模型级参数覆盖 provider 级
+              max-tokens: 2048             # 可省
+              stream: true                 # 可省，默认 true，是否以流式请求
+              thinking: true               # 可省；模型级思考模式默认值，覆盖 provider 级
+              extra:                       # 可省，厂商特定参数原样透传
+                top_p: 0.9
+              memory:
+                database: 1                # 可省，模型级记忆库号，覆盖全局 memory.database
+            # - type: sonnet               # 档位形式：type 即档位兼别名，turn 开启时供自动路由（四档须齐全）
+            #   model-name: gpt-4o
       - anthropic:                         # 第二个提供商，按需增删
           type: anthropic-messages         # Anthropic Messages 协议
           base-url: https://api.anthropic.com/v1   # 必填
@@ -809,20 +853,6 @@ spring:
           base-url: https://api.deepseek.com   # 必填
           api-key: ${DEEPSEEK_API_KEY}     # 必填
           thinking-param: thinking         # 可省；DeepSeek、智谱、Kimi、火山方舟的开关参数是 thinking，其余平台见 4.2
-
-    # ---------- 顶层模型配置（旧结构，可选；与 provider 内嵌 models 并存，用于需要别名≠真实名的场景） ----------
-    models:
-      my-model:                            # 本地别名，引用为 openai:my-model
-        provider: openai                   # 必填，指向 providers 里的名字
-        model-name: gpt-4o-mini            # 必填，厂商真实模型名
-        temperature: 0.5                   # 可省，默认温度，覆盖 provider 级
-        max-tokens: 2048                   # 可省，默认最大 token，覆盖 provider 级
-        stream: true                       # 可省，默认 true，是否以流式请求
-        thinking: true                     # 可省；模型级思考模式默认值，覆盖 provider 级
-        extra:                             # 可省，厂商特定参数透传
-          top_p: 0.9                        # 示例：原样透传给厂商的参数
-        memory:
-          database: 1                      # 可省，模型级记忆库号，覆盖全局 memory.database
 
     # ---------- 记忆（整段可省略，全部有默认值；需引入 spring-boot-starter-data-redis） ----------
     memory:
@@ -861,7 +891,7 @@ spring:
     # ---------- 真人门禁（去 AI 味，默认关闭） ----------
     gate:
       human-gate: false                    # 可省，默认 false；true 时输出先经门禁模型改写
-      model: openai:my-gate                # human-gate=true 时必填；门禁模型引用
+      model: openai:my-gate                # 可省；门禁模型引用，不配时用 turn 开启的 sonnet 档（两者皆无时报错）
 
 开启 `human-gate` 后，除门禁模型自身外的交互型输出先由门禁模型改写成更自然的口吻再返回；流式输出会先聚合再整体返回。门禁模型的输出不再二次门禁，避免递归。
 
@@ -901,7 +931,8 @@ spring:
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
-| `default-model` | 无 | `provider:别名`；未配置时启动正常，调用时报错并提示配置 |
+| `default-provider` | 无 | 默认厂商名；配置后 `default-model` 只写模型名 |
+| `default-model` | 无 | 默认模型：配了 default-provider 时为纯模型名，否则为旧式 `provider:别名`；未配置时启动正常，调用时报错并提示配置 |
 | `providers[].<name>.type` | chat-completions | chat-completions / responses / anthropic-messages / gemini / ollama；旧值与厂商名可解析 |
 | `providers.<name>.base-url` | 无，必填 | 端点 |
 | `providers.<name>.api-key` | 空 | OLLAMA 可省 |
@@ -909,15 +940,18 @@ spring:
 | `providers.<name>.max-retries` | 0 | 提供商级重试 |
 | `providers.<name>.thinking` | 空 | 思考模式默认值（true 开启 / false 关闭），其下模型继承；空则由平台决定 |
 | `providers.<name>.thinking-param` | enable_thinking | OpenAI 兼容平台的开关参数：enable_thinking / chat_template_kwargs / thinking / reasoning_effort |
+| `providers.<name>.turn` | false | 档位轮换开关：true 时 models 必须齐全声明四档（type: fable/opus/sonnet/haiku），供 SDK 自动路由；开启的 provider 至多一个 |
 | `providers.<name>.headers` | 空 | 额外请求头 |
 | `providers[].<name>.models[]` | 空 | 可省；声明别名与模型级参数，继承 provider 级默认。未声明的模型同样可按真实名直接引用 |
-| `models.<别名>.model-name` | 无，必填 | 厂商真实名 |
-| `models.<别名>.temperature` | 空 | 默认温度 |
-| `models.<别名>.max-tokens` | 空 | 最大 token |
-| `models.<别名>.stream` | true | 默认流式请求 |
-| `models.<别名>.thinking` | 空 | 模型级思考模式，覆盖 provider 级 |
-| `models.<别名>.extra` | 空 | 厂商参数透传 |
-| `models.<别名>.memory.database` | 空 | 覆盖全局记忆库 |
+| `providers[].<name>.models[].type` | 空 | 模型档位（fable / opus / sonnet / haiku），兼作别名；无法识别的值启动报错 |
+| `providers[].<name>.models[].name` | 空 | 本地别名（对象形式）；不写时字符串形式别名=真实名、type 形式别名=档位名 |
+| `providers[].<name>.models[].model-name` | 无，对象形式必填 | 厂商真实名 |
+| `providers[].<name>.models[].temperature` | 空 | 默认温度，覆盖 provider 级 |
+| `providers[].<name>.models[].max-tokens` | 空 | 最大 token，覆盖 provider 级 |
+| `providers[].<name>.models[].stream` | true | 默认流式请求 |
+| `providers[].<name>.models[].thinking` | 空 | 模型级思考模式，覆盖 provider 级 |
+| `providers[].<name>.models[].extra` | 空 | 厂商参数透传 |
+| `providers[].<name>.models[].memory.database` | 空 | 覆盖全局记忆库 |
 | `memory.enabled` | true | 记忆开关 |
 | `memory.database` | 15 | 记忆隔离库 |
 | `memory.reverse-optimize` | false | 冲突以用户输入为准 |
@@ -935,7 +969,7 @@ spring:
 | `rag.milvus.host/port/collection` | localhost / 19530 / agent-memory | Milvus 连接 |
 | `rag.milvus.pool.max-size/acquire-timeout-ms` | 4 / 5000 | Milvus 连接池 |
 | `gate.human-gate` | false | 门禁开关 |
-| `gate.model` | 无，开启时必填 | 门禁模型 |
+| `gate.model` | 空 | 门禁模型；不配时用 turn 开启的 sonnet 档，两者皆无时报错 |
 | `skills.paths` | 空 | 宿主 skill.md 路径（文件或目录），启动时全部加载 |
 | `skills.include-registry` | true | 已注册技能是否提供给模型按语义使用 |
 | `transport.*` | 见 7.1 | Netty 参数 |

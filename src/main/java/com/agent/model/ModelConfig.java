@@ -15,6 +15,7 @@ public final class ModelConfig {
     private final Integer maxTokens;
     private final Boolean stream;
     private final Boolean thinking;            // 思考模式默认值：true 开启 / false 关闭 / null 由平台决定
+    private final ModelTier tier;              // 档位（type 声明）：turn 开启时供 SDK 自动路由
     private final Map<String, Object> extra;
     private final Integer memoryDatabase;   // 覆盖全局 memory.database
 
@@ -26,6 +27,7 @@ public final class ModelConfig {
         this.maxTokens = b.maxTokens;
         this.stream = b.stream;
         this.thinking = b.thinking;
+        this.tier = b.tier;
         this.extra = b.extra == null ? Map.of() : Map.copyOf(b.extra);
         this.memoryDatabase = b.memoryDatabase;
     }
@@ -67,6 +69,11 @@ public final class ModelConfig {
         return thinking;
     }
 
+    /** 档位（由 {@code type: fable/opus/sonnet/haiku} 声明）；未声明为 null。 */
+    public ModelTier tier() {
+        return tier;
+    }
+
     public Map<String, Object> extra() {
         return extra;
     }
@@ -88,6 +95,7 @@ public final class ModelConfig {
         private Integer maxTokens;
         private Boolean stream;
         private Boolean thinking;
+        private ModelTier tier;
         private Map<String, Object> extra;
         private Integer memoryDatabase;
 
@@ -130,6 +138,12 @@ public final class ModelConfig {
         /** 模型级思考模式默认值，覆盖 provider 级；单次调用可用 {@code conversation.thinking(...)} 覆盖。 */
         public Builder thinking(Boolean thinking) {
             this.thinking = thinking;
+            return this;
+        }
+
+        /** 声明档位（{@code type: fable/opus/sonnet/haiku}），供 turn 开启时自动路由。 */
+        public Builder tier(ModelTier tier) {
+            this.tier = tier;
             return this;
         }
 

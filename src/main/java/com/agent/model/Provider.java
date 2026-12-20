@@ -18,6 +18,7 @@ public final class Provider {
     private final Integer maxTokens;      // provider 级默认最大 token，其下未单独配置的模型继承
     private final Boolean thinking;       // provider 级思考模式默认值，其下未单独配置的模型继承
     private final ThinkingParam thinkingParam;   // 思考模式开关的请求参数形态（Chat Completions 协议下各平台不同）
+    private final boolean turn;           // 档位轮换开关：true 时其下四档（type 声明）模型供 SDK 自动路由
 
     private Provider(Builder b) {
         this.name = b.name;
@@ -31,6 +32,7 @@ public final class Provider {
         this.maxTokens = b.maxTokens;
         this.thinking = b.thinking;
         this.thinkingParam = b.thinkingParam;
+        this.turn = b.turn;
     }
 
     public static Provider openai(String apiKey) {
@@ -113,6 +115,11 @@ public final class Provider {
         return thinkingParam;
     }
 
+    /** 档位轮换开关：true 时其下四档（type 声明）模型供 SDK 自动路由，且四档必须齐全。 */
+    public boolean turn() {
+        return turn;
+    }
+
     public static final class Builder {
 
         private final String name;
@@ -126,6 +133,7 @@ public final class Provider {
         private Integer maxTokens;
         private Boolean thinking;
         private ThinkingParam thinkingParam = ThinkingParam.ENABLE_THINKING;
+        private boolean turn;
 
         private Builder(String name, ProviderType type) {
             if (name == null || name.isBlank()) {
@@ -193,6 +201,18 @@ public final class Provider {
         /** 思考模式开关的请求参数形态（Chat Completions 协议下按平台选择）。 */
         public Builder thinkingParam(ThinkingParam thinkingParam) {
             this.thinkingParam = thinkingParam == null ? ThinkingParam.ENABLE_THINKING : thinkingParam;
+            return this;
+        }
+
+        /** 档位轮换开关：true 时其下四档（type 声明）模型供 SDK 自动路由，且四档必须齐全（默认 false）。 */
+        public Builder turn(Boolean turn) {
+            this.turn = turn != null && turn.booleanValue();
+            return this;
+        }
+
+        /** 档位轮换开关：true 时其下四档（type 声明）模型供 SDK 自动路由，且四档必须齐全（默认 false）。 */
+        public Builder turn(boolean turn) {
+            this.turn = turn;
             return this;
         }
 

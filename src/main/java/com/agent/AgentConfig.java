@@ -119,11 +119,6 @@ public final class AgentConfig {
             return this;
         }
 
-        public Builder registerModel(com.agent.model.ModelConfig model) {
-            registry.registerModel(model);
-            return this;
-        }
-
         public Builder defaultModel(String providerModel) {
             this.defaultModel = providerModel;
             return this;
